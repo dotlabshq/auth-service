@@ -9,7 +9,8 @@
  * would simply break them, so both are served here, deliberately narrower than
  * what the secret allowed:
  *
- *   /service-token  a service gets a token for ITSELF and nobody else
+ *   /service-token  a service gets a token for ITSELF and nobody else, for
+ *                   the realm or for one audience it is allowed to name
  *   /exchange       a human's token is narrowed, never widened
  *
  * Neither can produce a token for an arbitrary user. That door is now closed.
@@ -17,16 +18,20 @@
 
 import { Hono } from 'hono'
 import { timingSafeEqual } from 'node:crypto'
+import { decodeJwt } from 'jose'
 import { verifier } from '@baseworks/auth/identity'
 import { mintIdentityToken } from '../lib/mint.js'
 import { iamVerify } from '../lib/iam.js'
 import { realm } from '../lib/realm.js'
+import { serviceAudiences } from '../lib/audiences.js'
 import { audit, envelopeOf, request } from '../lib/audit.js'
 import { principalOf } from '@baseworks/auth/principal'
 
 /** Ceiling for both kinds. Short by design: neither is meant to be carried around. */
 const MAX_TTL = 3600
 const DEFAULT_TTL = 3600
+/** A service token for a named audience lives this long at most, and this long unless asked for less. */
+const AUDIENCE_TTL = 300
 /** What an API token is exchanged for lives this long at most: a revoked one works that long. */
 const EXCHANGE_TTL = 300
 
@@ -56,10 +61,15 @@ function secretMatches(given: string, expected: string): boolean {
   return timingSafeEqual(a, b)
 }
 
-function clampTtl(requested: unknown): number {
-  const n = typeof requested === 'number' ? requested : DEFAULT_TTL
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_TTL
-  return Math.min(Math.floor(n), MAX_TTL)
+function clampTtl(requested: unknown, max = MAX_TTL, fallback = DEFAULT_TTL): number {
+  const n = typeof requested === 'number' ? requested : fallback
+  if (!Number.isFinite(n) || n < 1) return fallback
+  return Math.min(Math.floor(n), max)
+}
+
+/** A caller's string as it may appear in an audit line. */
+function offeredName(v: unknown): string {
+  return typeof v === 'string' ? v.replace(/[^A-Za-z0-9._:/-]/g, '_').slice(0, 128) : ''
 }
 
 export function tokensRouter() {
@@ -71,6 +81,8 @@ export function tokensRouter() {
       client_id?: string
       client_secret?: string
       expires_in?: number
+      expires_in_seconds?: number
+      audience?: unknown
     }
 
     const req = request(c)
@@ -90,15 +102,46 @@ export function tokensRouter() {
       return c.json({ error: 'invalid_client' }, 401)
     }
 
-    const expiresIn = clampTtl(body.expires_in)
-    const token = await mintIdentityToken({ sub: id, type: 'service', expires_in_seconds: expiresIn })
-    if (!token) {
-      audit('service_token', { ...req, outcome: 'refused', reason: 'no_signing_key', ...envelopeOf(principalOf({ sub: id, type: 'service' })) })
+    const who = envelopeOf(principalOf({ sub: id, type: 'service' }))
+    const noKey = () => {
+      audit('service_token', { ...req, outcome: 'refused', reason: 'no_signing_key', ...who })
       return c.json({ error: 'realm has no signing key configured' }, 500)
     }
 
-    audit('service_token', { ...req, outcome: 'ok', ...envelopeOf(principalOf({ sub: id, type: 'service' })) })
-    return c.json({ token, token_type: 'bearer', expires_in: expiresIn })
+    if (body.audience === undefined) {
+      const expiresIn = clampTtl(body.expires_in)
+      const token = await mintIdentityToken({ sub: id, type: 'service', expires_in_seconds: expiresIn })
+      if (!token) return noKey()
+      audit('service_token', { ...req, outcome: 'ok', ...who })
+      return c.json({ token, token_type: 'bearer', expires_in: expiresIn })
+    }
+
+    // A named audience: the token is for that one receiver instead of the
+    // realm, so the receiver can require it and nobody else will take it.
+    const r = await realm()
+    const asked = typeof body.audience === 'string' ? body.audience : ''
+    const refuse = (reason: string) =>
+      audit('service_token', { ...req, outcome: 'refused', reason, client_id: id, ...(offeredName(asked) ? { audience: offeredName(asked) } : {}), ...who })
+    const allowed = asked && asked !== r.audience ? serviceAudiences(process.env).get(asked) : undefined
+    if (!allowed) {
+      refuse('unknown_audience')
+      return c.json({ error: 'unknown_audience' }, 400)
+    }
+    if (!allowed.has(id)) {
+      refuse('audience_not_allowed')
+      return c.json({ error: 'audience_not_allowed' }, 403)
+    }
+    // ES256 only: whoever holds a shared secret could write itself any `aud`.
+    if (!r.signing) return noKey()
+
+    const expiresIn = clampTtl(body.expires_in ?? body.expires_in_seconds, AUDIENCE_TTL, AUDIENCE_TTL)
+    const token = await mintIdentityToken({ sub: id, type: 'service', audience: asked, expires_in_seconds: expiresIn })
+    if (!token) return noKey()
+
+    const expiresAt = new Date(decodeJwt(token).exp! * 1000).toISOString()
+    audit('service_token', { ...req, outcome: 'ok', client_id: id, audience: asked, expires_at: expiresAt, ...who })
+    // `audience` is echoed so a client can tell it was honoured: an older service ignores the request field.
+    return c.json({ token, token_type: 'bearer', expires_in: expiresIn, audience: asked })
   })
 
   // POST /exchange — narrow the caller's own token.

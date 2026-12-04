@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { serviceManifest } from '@baseworks/core/service'
 import type { KvClient } from './db/client.js'
 import type { DevLogin } from './lib/dev.js'
+import { serviceAudiences } from './lib/audiences.js'
 import { iamEnabled } from './lib/iam.js'
 import { realm } from './lib/realm.js'
 import { cliRouter } from './routes/cli.js'
@@ -52,6 +53,7 @@ export interface AppOptions {
  */
 export function createApp(opts: AppOptions) {
   const dev = opts.dev ?? null
+  serviceAudiences() // throws on a malformed AUTH_SERVICE_AUDIENCES, so the process does not start with it
   const app = new Hono()
   if (opts.log) app.use('*', logger())
 

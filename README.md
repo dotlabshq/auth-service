@@ -61,7 +61,7 @@ arbitrary subject. What replaced those uses is narrower:
 
 | Need | Endpoint | Limit |
 |---|---|---|
-| A service acting as itself | `POST /service-token` | Subject is the authenticated client; it cannot be chosen |
+| A service acting as itself | `POST /service-token` | Subject is the authenticated client; it cannot be chosen. With `audience`, for one receiver and at most five minutes ([below](#a-token-for-one-receiver-290)) |
 | An assistant or CI job | `POST /exchange` | Same subject as the caller, one org, at most an hour |
 | An API token (`bwt_…`) arriving at a service | `POST /exchange-key` | A realm token of at most five minutes saying what iam says the token is: a person, an agent for a person, or an organization's key |
 | Acting as another user | — | Not offered. Grant the *service* the permission instead |
@@ -156,6 +156,47 @@ that identity the permission it needs.
 This identity is only worth something in a realm that signs with ES256: under
 the legacy `JWT_SECRET` any holder can write itself a token with any `sub`.
 
+#### A token for one receiver (2.9.0)
+
+A receiver that must not take just any realm token, such as integrations-service's
+vault (ADR 0011, security R4), asks for its own audience. The service names it:
+
+```bash
+curl -sX POST https://auth.example.com/v1/auth/service-token \
+  -H 'content-type: application/json' \
+  -d '{"client_id":"mail-imap-worker","client_secret":"'"$SECRET"'","audience":"integrations-vault"}'
+# {"token":"…","token_type":"bearer","expires_in":300,"audience":"integrations-vault"}
+```
+
+```ts
+const vaultToken = serviceToken({ auth_url, client_id, client_secret, audience: 'integrations-vault' }) // @baseworks/auth 2.5.0
+const vault = createVaultClient({ base_url: env.INTEGRATIONS_VAULT_URL, token: vaultToken })
+```
+
+| | |
+|---|---|
+| Who may ask | a service client (`AUTH_SERVICE_CLIENTS`) listed for that audience in `AUTH_SERVICE_AUDIENCES`. No bearer token, a person's, an agent's or an API token, gets one |
+| The token | `iss`, `aud` (**only** the audience asked for, never the realm's), `sub` (the client id), `type: service`, `iat`, `exp`, `jti`; ES256, verified against the JWKS like any other |
+| Lifetime | `expires_in` (or `expires_in_seconds`) up to **300** seconds; 300 when not asked |
+| Refusals | `401 invalid_client`; `400 unknown_audience` (not in the list, or the realm's own audience); `403 audience_not_allowed` (listed, not for this client); `500` in a realm with no `AUTH_SIGNING_KEY` |
+| Audit | the `service_token` line also has `client_id`, `audience` and `expires_at`; never the token |
+
+Without `audience` the endpoint is as before: a realm token, at most an hour.
+
+A receiver is protected only if it **requires** its audience, and the rest of
+the realm only refuses such a token where `AUTH_AUDIENCE` is set: a verifier
+with no expected audience takes it like any service token. It is still a bearer
+token, replayable at its one receiver until it ends.
+
+`AUTH_SERVICE_AUDIENCES` is `<audience>=<client id>,…`, several audiences
+separated by `;` or a newline:
+
+```
+AUTH_SERVICE_AUDIENCES=integrations-vault=mail-imap-worker,mail-smtp-worker
+```
+
+A malformed value stops the service at boot.
+
 ### Narrowing a token for an assistant or a CI job
 
 ```bash
@@ -179,6 +220,7 @@ organisations.
 | `AUTH_ISSUER` | Expected `iss`; defaults to `APP_PUBLIC_URL` |
 | `AUTH_AUDIENCE` | Realm name; defaults to the issuer's hostname |
 | `AUTH_SERVICE_CLIENTS` | `name:secret,name:secret` for `/service-token` |
+| `AUTH_SERVICE_AUDIENCES` | `audience=client,client;audience=client`: which service client may ask `/service-token` for which audience; unset, none — [one receiver](#a-token-for-one-receiver-290) |
 | `JWT_SECRET` | **Legacy.** HS256, accepted while set — see below |
 | `APP_PUBLIC_URL` | The origin the browser is on; behind a gateway, the gateway's |
 | `AUTH_UI_PATH` · `AUTH_API_PATH` | Where the gateway publishes the pages and the API; default `/auth` and `/v1/auth` — [Mounting](#mounting) |
@@ -462,7 +504,7 @@ fixed vocabulary.
 | `cli_approval` | the terminal approval page and `POST /approve`: approved or refused | the person (none when nobody was signed in) |
 | `exchange` | `/exchange` narrowing | the person, with the `org_id` they restricted it to |
 | `exchange_key` | `/exchange-key` | on `ok` the principal the realm token says (agent with `on_behalf_of`, machine, person) and its `credential_id`; refused: none |
-| `service_token` | `/service-token` | on `ok` `service:<name>`; refused: the (sanitised) `client_id` offered |
+| `service_token` | `/service-token` | on `ok` `service:<name>`; refused: the (sanitised) `client_id` offered. With a named `audience`: `client_id`, `audience` and `expires_at` on `ok`, `client_id`, `audience` and `reason` (`unknown_audience`, `audience_not_allowed`) when refused |
 
 **Never in a line**: a token, key, code, cookie, secret, password or PKCE verifier, nor an
 API token beyond its credential id. Only the fields above are written (anything else passed

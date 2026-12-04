@@ -52,8 +52,12 @@ export interface AuditFields {
   org_id?: string
   /** The email as the provider returned it, on a refused sign-in only. */
   email?: string
-  /** The service client id that was offered, on a refused service token. Not a secret. */
+  /** A service token: the client id offered (refused), or that asked for a named audience. Not a secret. */
   client_id?: string
+  /** The audience a service token was asked for, when it named one. */
+  audience?: string
+  /** When a service token for a named audience ends (ISO 8601). */
+  expires_at?: string
   /** `iam_sync_failed`: the sign-in went on with the provider's subject. */
   degraded?: string
   /** What happened inside an event: `consent_shown`, `approved`, `code_exchanged`, `refreshed`, … */
@@ -75,7 +79,7 @@ export interface AuditFields {
 const KEYS = [
   'outcome', 'reason', 'request_id', 'ip', 'user_agent',
   'kind', 'actor', 'actor_id', 'on_behalf_of', 'via', 'credential_id', 'act', 'session_id', 'agent', 'default_agent', 'client', 'org_id',
-  'email', 'client_id', 'degraded', 'step', 'resource', 'resource_sent', 'grant_id', 'scope', 'field', 'redirect_hosts',
+  'email', 'client_id', 'audience', 'expires_at', 'degraded', 'step', 'resource', 'resource_sent', 'grant_id', 'scope', 'field', 'redirect_hosts',
 ] as const
 
 /** A value that is a credential wherever it appears: a JWT, or an API token with more than its id. */

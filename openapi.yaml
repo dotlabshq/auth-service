@@ -414,14 +414,31 @@ paths:
                 client_secret: { type: string }
                 expires_in:
                   type: integer
-                  description: Seconds; capped at 3600
+                  description: Seconds; capped at 3600, or 300 with `audience`
+                expires_in_seconds:
+                  type: integer
+                  description: Read only with `audience`, when `expires_in` is absent
+                audience:
+                  type: string
+                  description: |
+                    A token for this receiver instead of the realm: `aud` is this
+                    value alone and it lives 300 seconds at most (and by default).
+                    The client must be listed for it in `AUTH_SERVICE_AUDIENCES`.
       responses:
         "200":
-          description: Issued
+          description: Issued. With `audience`, the body also has `audience`, confirming it
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/TokenResponse" }
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/TokenResponse" }
+                  - type: object
+                    properties:
+                      audience: { type: string }
+        "400": { description: unknown_audience }
         "401": { description: invalid_client }
+        "403": { description: audience_not_allowed }
+        "500": { description: The realm has no signing key (an `audience` token needs ES256) }
         "503": { description: No service clients configured }
 
   /exchange:

@@ -35,6 +35,8 @@ OIDC_SCOPE     = "openid profile email"
 # The sign-in page's buttons: name:<the provider's IdP id>.
 # OIDC_IDPS    = "google:<idp id>,github:<idp id>"
 # OIDC_ORG_ID  = "<org id>"
+# Which service may ask /service-token for a one-receiver token:
+# AUTH_SERVICE_AUDIENCES = "integrations-vault=mail-imap-worker,mail-smtp-worker"
 # The OIDC app must list https://example.com/auth/oidc/callback as a redirect
 # URI. Until it does, pin the address it has:
 # OIDC_REDIRECT_URI = "https://example.com/v1/auth/oidc/callback"

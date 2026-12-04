@@ -53,7 +53,8 @@ never draws a page. A route that would do both is two routes.
 - Not deployed anywhere. Blocked on: flect broker with `expose` `{ path, to }`
   (clave #161), then each product's `flect.toml` and OIDC redirect URI.
 - Not verified: a full round trip through a real identity provider on 2.0.
-- Deliberately left alone: `/service-token`, `/exchange`, and what a
+- 2.9.0: `/service-token` takes `audience` (allow-list `AUTH_SERVICE_AUDIENCES`, 300 s at most, ES256 only, `src/lib/audiences.ts`), for integrations' vault. See README "A token for one receiver".
+- Deliberately left alone: the rest of `/service-token`, `/exchange`, and what a
   `type: 'service'` token may skip. The operator will decide those separately
   (workspace ADR 0003 §5).
 - `/exchange-key` (2.3.0): an API token (`bwt_…`) for a realm token of at most five minutes, after iam says it is live (`src/lib/iam.ts` `iamVerify`). Nothing is minted without iam's yes; every dead token is one answer, `invalid_token`; a revoked token works until the realm token ends. The claim set is fixed: add nothing from iam's answer to it.
@@ -68,8 +69,9 @@ never draws a page. A route that would do both is two routes.
    or an org import here belongs in iam-service or org-service instead.
 2. **A token says who, never where** (ADR-042 §1). `iss aud sub iat exp jti
    type`, nothing else. No `org_id`, no role, no endpoint that mints for an
-   arbitrary subject — `/service-token` is the caller itself, `/exchange` is
-   the same subject narrowed.
+   arbitrary subject — `/service-token` is the caller itself (for the realm,
+   or for one audience it is listed for), `/exchange` is the same subject
+   narrowed.
 3. **Only this service signs.** ES256 with `AUTH_SIGNING_KEY`; everyone else
    verifies against `/.well-known/jwks.json`. `JWT_SECRET` is legacy HS256,
    accepted while set, and on its way out.
@@ -105,6 +107,7 @@ src/lib/urls.ts       where the gateway publishes us — every public address
 src/lib/brand.ts      what the pages look like: REALM_UI_*, AUTH_UI_* on top
 src/lib/realm.ts      signing keys, issuer, audience, JWKS
 src/lib/mint.ts       mintIdentityToken — every token goes through it
+src/lib/audiences.ts  which service client may ask for which audience
 src/lib/cookies.ts    cookie names, the signed session codec
 src/lib/return-to.ts  what returnTo may be
 src/lib/dev.ts        dev mode: the account, the production refusal
