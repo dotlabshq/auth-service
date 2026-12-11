@@ -6,6 +6,8 @@ Releases before 2.9.0 are described in the README and the git history.
 
 Workspace ADR 0013, steps 1 and 2 (auth's part).
 
+- **Typecheck clean.** `role-agents.test.ts` imports iam-service's sources, like the two tests already excluded from `tsc`; it is excluded the same way (vitest still runs it). `tsc --noEmit` had 19 TS6059 errors from before this release, now none. No behaviour changes.
+
 - `POST /service-token` takes a signed assertion (method B, RFC 7523
   `private_key_jwt`) beside the client secret: `client_assertion_type` =
   `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and `client_assertion`,
