@@ -6,6 +6,7 @@
   "main": "./dist/index.js",
   "scripts": {
     "build": "vitest run && tsup",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "dev": "tsx watch --env-file=.env.local src/index.ts",

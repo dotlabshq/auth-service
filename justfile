@@ -7,10 +7,10 @@ build:
 patch: build
     npm version patch --no-git-tag-version
 
-# The image is built from the monorepo root with Dockerfile.workspace: this
-# service depends on workspace packages (@baseworks/*) that a build from its
-# own directory cannot see. The standalone Dockerfile that used to live here
-# is gone for that reason.
+# The image is built from the monorepo root with Dockerfile.workspace, against
+# the workspace packages (@baseworks/*). The standalone Dockerfile (CI's image
+# job) builds from this directory alone against the published packages:
+#   docker build --platform linux/amd64 -t auth-service:<tag> .
 build-docker tag="latest":
     docker build --platform linux/amd64 -f Dockerfile.workspace -t {{image}}:{{tag}} ../..
 

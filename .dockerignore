@@ -1,8 +1,11 @@
-node_modules
-dist
-.env*
-*.log
-.gitignore
-.dockerignore
-justfile
-README.md
+# Read by the standalone Dockerfile (context: this repo). Dockerfile.workspace
+# has its own Dockerfile.workspace.dockerignore (context: the monorepo root).
+**/node_modules
+**/dist
+**/.env*
+!**/.env.example
+.git
+**/*.db
+**/*.db-*
+# package-lock.json is a pre-monorepo leftover; the standalone Dockerfile does not use it.
+package-lock.json
