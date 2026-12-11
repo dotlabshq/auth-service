@@ -10,7 +10,9 @@
  * what the secret allowed:
  *
  *   /service-token  a service gets a token for ITSELF and nobody else, for
- *                   the realm or for one audience it is allowed to name
+ *                   the realm or for one audience it is allowed to name. It
+ *                   proves who it is with a client secret (method A) or a
+ *                   signed assertion (method B, `private_key_jwt`, ADR 0013)
  *   /exchange       a human's token is narrowed, never widened
  *
  * Neither can produce a token for an arbitrary user. That door is now closed.
@@ -24,6 +26,10 @@ import { mintIdentityToken } from '../lib/mint.js'
 import { iamVerify } from '../lib/iam.js'
 import { realm } from '../lib/realm.js'
 import { serviceAudiences } from '../lib/audiences.js'
+import { serviceKeys } from '../lib/service-keys.js'
+import { firstUse } from '../lib/replay.js'
+import { ASSERTION_TYPE, assertedClient, verifyClientAssertion } from '../lib/oauth/assertion.js'
+import { publicUrls } from '../lib/urls.js'
 import { audit, envelopeOf, request } from '../lib/audit.js'
 import { principalOf } from '@baseworks/auth/principal'
 
@@ -53,6 +59,77 @@ function serviceClients(env: NodeJS.ProcessEnv): Map<string, string> {
   return out
 }
 
+/** An assertion may end at most this far ahead (RFC 7523 asks for a short life; it is single use). */
+const ASSERTION_MAX_SECONDS = 60
+/** Clock difference allowed between a service and auth, on top of that. */
+const ASSERTION_SKEW = 10
+
+type Authenticated =
+  | { ok: true; id: string; method: 'client_secret' | 'private_key_jwt' }
+  | { ok: false; reason: string; method?: 'client_secret' | 'private_key_jwt'; id?: string }
+
+interface ServiceTokenBody {
+  client_id?: unknown
+  client_secret?: unknown
+  client_assertion_type?: unknown
+  client_assertion?: unknown
+  expires_in?: number
+  expires_in_seconds?: number
+  audience?: unknown
+}
+
+/**
+ * What `aud` an assertion for `/service-token` may carry: the realm's issuer,
+ * or this endpoint's published URL. Never the address the request came in on:
+ * that is the caller's to choose (the Host header), so accepting it would let
+ * an assertion made for another server be replayed here.
+ */
+function assertionAudiences(issuer: string): string[] {
+  return [...new Set([issuer, publicUrls().api('/service-token')].filter((u) => /^https?:\/\//.test(u)))]
+}
+
+/**
+ * Who is calling. Every failure is the same `invalid_client` to the caller;
+ * `reason` is for the audit line only.
+ */
+async function authenticateService(body: ServiceTokenBody, clients: Map<string, string>, issuer: string): Promise<Authenticated> {
+  const keys = serviceKeys(process.env)
+
+  if (body.client_assertion !== undefined || body.client_assertion_type !== undefined) {
+    const method = 'private_key_jwt' as const
+    if (body.client_assertion_type !== ASSERTION_TYPE || typeof body.client_assertion !== 'string') return { ok: false, reason: 'unsupported_assertion', method }
+    // RFC 6749 §2.3: one method per request.
+    if (body.client_secret !== undefined) return { ok: false, reason: 'more_than_one_method', method }
+    const id = assertedClient(body.client_assertion)
+    if (!id) return { ok: false, reason: 'assertion_invalid', method }
+    if (body.client_id !== undefined && body.client_id !== id) return { ok: false, reason: 'client_id_mismatch', method }
+    const jwks = keys.get(id)
+    if (!jwks) return { ok: false, reason: 'invalid_client', method }
+    const check = await verifyClientAssertion(body.client_assertion, id, jwks, {
+      audience: assertionAudiences(issuer),
+      max_lifetime_seconds: ASSERTION_MAX_SECONDS,
+      require_jti: true,
+      clock_tolerance_seconds: ASSERTION_SKEW,
+    })
+    if (!check.ok) return { ok: false, reason: check.reason, method, id }
+    // Remembered until it could no longer verify anyway. In memory: see lib/replay.ts for what that means with several instances.
+    if (!firstUse(`${id}\u0000${check.jti}`, (check.exp + ASSERTION_SKEW) * 1000)) return { ok: false, reason: 'assertion_replayed', method, id }
+    return { ok: true, id, method }
+  }
+
+  const method = 'client_secret' as const
+  const id = typeof body.client_id === 'string' ? body.client_id : ''
+  const expected = id ? clients.get(id) : undefined
+  // A client with keys has no secret unless AUTH_SERVICE_CLIENTS also gives it one.
+  if (id && !expected && keys.has(id)) return { ok: false, reason: 'secret_not_allowed', method }
+  // Same answer whether the id is unknown or the secret is wrong: telling
+  // them apart turns this endpoint into a list of which services exist.
+  if (!id || !expected || typeof body.client_secret !== 'string' || !secretMatches(body.client_secret, expected)) {
+    return { ok: false, reason: 'invalid_client', method }
+  }
+  return { ok: true, id, method }
+}
+
 /** Constant-time compare; lengths differ often enough that a plain === leaks. */
 function secretMatches(given: string, expected: string): boolean {
   const a = Buffer.from(given)
@@ -77,30 +154,24 @@ export function tokensRouter() {
 
   // POST /service-token — client credentials for a service's own identity.
   app.post('/service-token', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      client_id?: string
-      client_secret?: string
-      expires_in?: number
-      expires_in_seconds?: number
-      audience?: unknown
-    }
+    const body = (await c.req.json().catch(() => ({}))) as ServiceTokenBody
 
     const req = request(c)
     const offered = typeof body.client_id === 'string' ? body.client_id.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) : ''
     const clients = serviceClients(process.env)
-    if (clients.size === 0) {
+    if (clients.size === 0 && serviceKeys(process.env).size === 0) {
       audit('service_token', { ...req, outcome: 'refused', reason: 'no_clients_configured' })
       return c.json({ error: 'no service clients configured' }, 503)
     }
 
-    const id = body.client_id ?? ''
-    const expected = clients.get(id)
-    // Same answer whether the id is unknown or the secret is wrong: telling
-    // them apart turns this endpoint into a list of which services exist.
-    if (!id || !expected || !body.client_secret || !secretMatches(body.client_secret, expected)) {
-      audit('service_token', { ...req, outcome: 'refused', reason: 'invalid_client', ...(offered ? { client_id: offered } : {}) })
+    const r = await realm()
+    const auth = await authenticateService(body, clients, r.issuer)
+    if (!auth.ok) {
+      const named = auth.id ? offeredName(auth.id).slice(0, 64) : offered
+      audit('service_token', { ...req, outcome: 'refused', reason: auth.reason, ...(auth.method ? { method: auth.method } : {}), ...(named ? { client_id: named } : {}) })
       return c.json({ error: 'invalid_client' }, 401)
     }
+    const { id, method } = auth
 
     const who = envelopeOf(principalOf({ sub: id, type: 'service' }))
     const noKey = () => {
@@ -112,16 +183,15 @@ export function tokensRouter() {
       const expiresIn = clampTtl(body.expires_in)
       const token = await mintIdentityToken({ sub: id, type: 'service', expires_in_seconds: expiresIn })
       if (!token) return noKey()
-      audit('service_token', { ...req, outcome: 'ok', ...who })
+      audit('service_token', { ...req, outcome: 'ok', method, ...who })
       return c.json({ token, token_type: 'bearer', expires_in: expiresIn })
     }
 
     // A named audience: the token is for that one receiver instead of the
     // realm, so the receiver can require it and nobody else will take it.
-    const r = await realm()
     const asked = typeof body.audience === 'string' ? body.audience : ''
     const refuse = (reason: string) =>
-      audit('service_token', { ...req, outcome: 'refused', reason, client_id: id, ...(offeredName(asked) ? { audience: offeredName(asked) } : {}), ...who })
+      audit('service_token', { ...req, outcome: 'refused', reason, method, client_id: id, ...(offeredName(asked) ? { audience: offeredName(asked) } : {}), ...who })
     const allowed = asked && asked !== r.audience ? serviceAudiences(process.env).get(asked) : undefined
     if (!allowed) {
       refuse('unknown_audience')
@@ -131,15 +201,12 @@ export function tokensRouter() {
       refuse('audience_not_allowed')
       return c.json({ error: 'audience_not_allowed' }, 403)
     }
-    // ES256 only: whoever holds a shared secret could write itself any `aud`.
-    if (!r.signing) return noKey()
-
     const expiresIn = clampTtl(body.expires_in ?? body.expires_in_seconds, AUDIENCE_TTL, AUDIENCE_TTL)
     const token = await mintIdentityToken({ sub: id, type: 'service', audience: asked, expires_in_seconds: expiresIn })
     if (!token) return noKey()
 
     const expiresAt = new Date(decodeJwt(token).exp! * 1000).toISOString()
-    audit('service_token', { ...req, outcome: 'ok', client_id: id, audience: asked, expires_at: expiresAt, ...who })
+    audit('service_token', { ...req, outcome: 'ok', method, client_id: id, audience: asked, expires_at: expiresAt, ...who })
     // `audience` is echoed so a client can tell it was honoured: an older service ignores the request field.
     return c.json({ token, token_type: 'bearer', expires_in: expiresIn, audience: asked })
   })
@@ -155,10 +222,9 @@ export function tokensRouter() {
 
     const r = await realm()
     const verify = verifier({
-      ...(r.jwks ? { jwks: r.jwks } : {}),
+      jwks: r.jwks,
       ...(r.issuer ? { issuer: r.issuer } : {}),
       ...(r.audience ? { audience: r.audience } : {}),
-      ...(r.legacy_secret ? { legacy_hs256_secret: r.legacy_secret } : {}),
     })
 
     const claims = await verify(header.slice(7))

@@ -101,17 +101,20 @@ export function parseSession(c: Context): OidcSession | null {
  * cookie is not byte-identical to the one that signs a token.
  *
  *   AUTH_SESSION_SECRET  when the cookie should have a key of its own
- *   JWT_SECRET           the legacy shared realm secret
- *   AUTH_SIGNING_KEY     an ES256-only realm, which has no shared secret at all
+ *   AUTH_SIGNING_KEY     otherwise (the realm's token key, always set)
+ *
+ * `JWT_SECRET` is no longer read (auth 2.10, ADR 0013 D7). A realm that set it
+ * without `AUTH_SESSION_SECRET` signs its cookies with another key after the
+ * upgrade, so people sign in once more.
  *
  * Null means the realm can sign nothing — the same state in which it cannot
  * mint a token either, so browser sign-in is not available regardless.
  */
 export function sessionKey(env: NodeJS.ProcessEnv = process.env): Buffer | null {
-  // `||`, not `??`: a variable left empty in a .env file (`JWT_SECRET=`) is
-  // unset, not a key. With `??` it shadowed AUTH_SIGNING_KEY and every
+  // `||`, not `??`: a variable left empty in a .env file (`AUTH_SESSION_SECRET=`)
+  // is unset, not a key. With `??` it shadowed AUTH_SIGNING_KEY and every
   // callback failed to sign its cookie. realm.ts reads it the same way.
-  const material = env['AUTH_SESSION_SECRET'] || env['JWT_SECRET'] || env['AUTH_SIGNING_KEY']
+  const material = env['AUTH_SESSION_SECRET'] || env['AUTH_SIGNING_KEY']
   if (!material) return null
   return createHash('sha256').update(`baseworks.session\u0000${material}`).digest()
 }
@@ -154,7 +157,7 @@ export function encodeSession(session: OidcSession, env: NodeJS.ProcessEnv = pro
   const key = sessionKey(env)
   // A deployment with no key must fail loudly here rather than hand out a
   // cookie that nothing can verify.
-  if (!key) throw new Error('cannot sign a session: set AUTH_SESSION_SECRET, JWT_SECRET or AUTH_SIGNING_KEY')
+  if (!key) throw new Error('cannot sign a session: set AUTH_SESSION_SECRET or AUTH_SIGNING_KEY')
   const payload = Buffer.from(JSON.stringify(toStored(session)), 'utf8').toString('base64url')
   return `${payload}.${tag(payload, key)}`
 }

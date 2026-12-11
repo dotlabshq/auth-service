@@ -10,7 +10,7 @@ import { serviceToken } from '@baseworks/auth/service-token'
 import { serviceAudiences } from '../lib/audiences.js'
 import { mintIdentityToken } from '../lib/mint.js'
 import { realm, resetRealm } from '../lib/realm.js'
-import { createTestApp, JWT_SECRET } from './setup.js'
+import { createTestApp } from './setup.js'
 
 const ISSUER = 'https://auth.example.test'
 const AUDIENCE = 'example-realm'
@@ -165,14 +165,12 @@ describe('refused', () => {
     expect((await app.post('/api/service-token', { client_id: 'mail-imap-worker', client_secret: api, audience: VAULT })).status).toBe(401)
   })
 
-  it('a realm without a signing key mints no audience token, only HS256 realm tokens', async () => {
+  it('a realm without a signing key mints nothing at all: it does not start (2.10)', async () => {
     delete process.env['AUTH_SIGNING_KEY']
-    process.env['JWT_SECRET'] = JWT_SECRET
+    process.env['JWT_SECRET'] = 'test-secret-32-chars-long-enough!'
     resetRealm()
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    expect((await realm()).signing).toBeUndefined()
-    expect((await ask('mail-imap-worker', { audience: VAULT })).status).toBe(500)
-    expect((await ask('mail-imap-worker')).status).toBe(200)
+    await expect(realm()).rejects.toThrow(/AUTH_SIGNING_KEY/)
+    delete process.env['JWT_SECRET']
   })
 })
 

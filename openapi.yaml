@@ -62,10 +62,9 @@ paths:
       tags: [discovery]
       summary: What this service is and what contract it speaks
       description: |
-        `capabilities` lists `jwks` only when the realm has a signing key. Without
-        one the realm still issues HS256 and there is nothing to verify against,
-        so a consumer can tell the two states apart rather than fetching an empty
-        key set and guessing.
+        `capabilities` always lists `jwks` (2.10: every realm signs ES256; there
+        is no HS256 realm left) and `service-token-private-key-jwt` (method B at
+        `/service-token`).
       security: []
       responses:
         "200":
@@ -396,11 +395,19 @@ paths:
       summary: A token for the calling service itself
       description: |
         Client credentials. The subject is the authenticated client and cannot be
-        chosen, so a leaked service secret speaks for that service alone — the
+        chosen, so a leaked service credential speaks for that service alone — the
         difference from the shared signing secret, which spoke for everyone.
 
-        An unknown client and a wrong secret get the same answer; telling them
-        apart would turn this into a list of which services exist.
+        Two ways to prove who the client is, one per request (workspace ADR 0013 D4):
+        a client secret (`client_id` + `client_secret`, from `AUTH_SERVICE_CLIENTS`),
+        or a signed assertion (2.10, RFC 7523 `private_key_jwt`: `client_assertion_type`
+        + `client_assertion`, checked against `AUTH_SERVICE_KEYS`). The assertion is
+        ES256, `iss` = `sub` = the client id, `aud` = auth's issuer or the published
+        URL of this endpoint, `exp` at most 60 seconds ahead, with a `jti` used once.
+        A client with keys may use a secret only if `AUTH_SERVICE_CLIENTS` lists it too.
+
+        Every way authentication fails gets the same `401 invalid_client`; telling
+        them apart would turn this into a list of which services exist.
       security: []
       requestBody:
         required: true
@@ -408,10 +415,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [client_id, client_secret]
               properties:
-                client_id: { type: string }
+                client_id:
+                  type: string
+                  description: Required with `client_secret`; optional with an assertion, and then it must be the assertion's
                 client_secret: { type: string }
+                client_assertion_type:
+                  type: string
+                  enum: ["urn:ietf:params:oauth:client-assertion-type:jwt-bearer"]
+                client_assertion:
+                  type: string
+                  description: The signed JWT (ES256), single use
                 expires_in:
                   type: integer
                   description: Seconds; capped at 3600, or 300 with `audience`
@@ -438,8 +452,7 @@ paths:
         "400": { description: unknown_audience }
         "401": { description: invalid_client }
         "403": { description: audience_not_allowed }
-        "500": { description: The realm has no signing key (an `audience` token needs ES256) }
-        "503": { description: No service clients configured }
+        "503": { description: Neither AUTH_SERVICE_CLIENTS nor AUTH_SERVICE_KEYS is configured }
 
   /exchange:
     post:

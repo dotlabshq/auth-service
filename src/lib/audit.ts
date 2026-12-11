@@ -58,6 +58,8 @@ export interface AuditFields {
   audience?: string
   /** When a service token for a named audience ends (ISO 8601). */
   expires_at?: string
+  /** How a service proved who it is at `/service-token`: `client_secret` | `private_key_jwt`. */
+  method?: string
   /** `iam_sync_failed`: the sign-in went on with the provider's subject. */
   degraded?: string
   /** What happened inside an event: `consent_shown`, `approved`, `code_exchanged`, `refreshed`, … */
@@ -79,7 +81,7 @@ export interface AuditFields {
 const KEYS = [
   'outcome', 'reason', 'request_id', 'ip', 'user_agent',
   'kind', 'actor', 'actor_id', 'on_behalf_of', 'via', 'credential_id', 'act', 'session_id', 'agent', 'default_agent', 'client', 'org_id',
-  'email', 'client_id', 'audience', 'expires_at', 'degraded', 'step', 'resource', 'resource_sent', 'grant_id', 'scope', 'field', 'redirect_hosts',
+  'email', 'client_id', 'method', 'audience', 'expires_at', 'degraded', 'step', 'resource', 'resource_sent', 'grant_id', 'scope', 'field', 'redirect_hosts',
 ] as const
 
 /** A value that is a credential wherever it appears: a JWT, or an API token with more than its id. */

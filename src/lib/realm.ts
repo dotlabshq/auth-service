@@ -7,15 +7,16 @@
  * service holding the secret could also issue tokens, including tokens claiming
  * to be another user.
  *
- * Configuration (all optional; without a signing key the service keeps using
- * HS256 exactly as before, so this can be deployed before keys exist):
+ * Configuration:
  *
- *   AUTH_SIGNING_KEY          EC P-256 private key, PKCS#8 PEM or base64 of it
+ *   AUTH_SIGNING_KEY          EC P-256 private key, PKCS#8 PEM or base64 of it.
+ *                             Required: auth refuses to start without it (3.0 of
+ *                             @baseworks/auth and auth 2.10 removed the shared
+ *                             HS256 secret, ADR 0013 D1/D7)
  *   AUTH_SIGNING_KID          override the derived key id (rarely needed)
  *   AUTH_RETIRED_PUBLIC_KEYS  comma/newline separated SPKI PEMs, still published
  *   AUTH_ISSUER               defaults to APP_PUBLIC_URL
  *   AUTH_AUDIENCE             realm name; defaults to the issuer's hostname
- *   JWT_SECRET                legacy HS256 secret — used only while it is set
  *
  * Generate a key pair with:
  *   pnpm --filter @dotlabshq/auth-service keygen
@@ -25,13 +26,13 @@ import { loadPublicKey, loadSigningKey, jwks, type SigningKey } from '@baseworks
 import type { JSONWebKeySet } from 'jose'
 
 export interface Realm {
-  signing?: SigningKey
-  jwks?: JSONWebKeySet
+  signing: SigningKey
+  jwks: JSONWebKeySet
   issuer: string
   audience: string
-  /** HS256 secret, while the realm still has one. */
-  legacy_secret?: string
 }
+
+export const NO_SIGNING_KEY = 'AUTH_SIGNING_KEY is not set: auth-service signs every token with it and has no other way to sign. Generate one with `pnpm --filter @dotlabshq/auth-service keygen`.'
 
 let cached: Realm | undefined
 
@@ -49,19 +50,10 @@ export async function realm(env: NodeJS.ProcessEnv = process.env): Promise<Realm
 
   const issuer = (env['AUTH_ISSUER'] ?? env['APP_PUBLIC_URL'] ?? '').replace(/\/+$/, '')
   const audience = env['AUTH_AUDIENCE'] ?? hostnameOf(issuer)
-  const legacySecret = env['JWT_SECRET']
 
-  const privateKey = env['AUTH_SIGNING_KEY']
-  if (!privateKey) {
-    // No key configured: HS256 only. Logged once at startup so an operator who
-    // expected ES256 finds out here rather than from a puzzled verifier.
-    console.warn(
-      '[realm] AUTH_SIGNING_KEY not set — minting HS256 tokens with the shared secret. ' +
-        'Every service holding that secret can also mint tokens; set a signing key to end that.',
-    )
-    cached = { issuer, audience, ...(legacySecret ? { legacy_secret: legacySecret } : {}) }
-    return cached
-  }
+  // `||`: a variable left empty in a .env file is unset, not a key.
+  const privateKey = env['AUTH_SIGNING_KEY'] || ''
+  if (!privateKey) throw new Error(NO_SIGNING_KEY)
 
   const signing = await loadSigningKey(privateKey, env['AUTH_SIGNING_KID'])
   const retired = await Promise.all(
@@ -73,7 +65,6 @@ export async function realm(env: NodeJS.ProcessEnv = process.env): Promise<Realm
     jwks: jwks(signing, retired),
     issuer,
     audience,
-    ...(legacySecret ? { legacy_secret: legacySecret } : {}),
   }
   console.log(
     `[realm] signing ES256 as ${issuer} (aud ${audience}), kid ${signing.kid}` +

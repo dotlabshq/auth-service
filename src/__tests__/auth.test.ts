@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { createTestApp, makeForgedSessionCookie, makeSessionCookie, SESSION_COOKIE_NAME } from './setup.js'
+import { createTestApp, makeForgedSessionCookie, makeSessionCookie, SESSION_COOKIE_NAME, verifyRealmToken } from './setup.js'
 import { encodeSession, decodeSession } from '../lib/cookies.js'
 
 type App = Awaited<ReturnType<typeof createTestApp>>
@@ -239,7 +239,6 @@ describe('a hand-built session cookie is not a session', () => {
 
 describe('GET /token — mints a JWT from the session (no database)', () => {
   it('login-only: token carries the OIDC subject as sub and no org_id', async () => {
-    const { verifyHs256Jwt } = await import('@baseworks/auth/jwt')
     const cookie = makeSessionCookie({
       is_authenticated: true,
       subject: 'sub-xyz', email: 'a@b.com', name: 'A', issuer: 'https://auth.test',
@@ -249,13 +248,12 @@ describe('GET /token — mints a JWT from the session (no database)', () => {
     const res = await app.get('/api/token', { cookie: `${SESSION_COOKIE_NAME}=${cookie}` })
     expect(res.status).toBe(200)
     const { token } = await json<{ token: string }>(res)
-    const claims = verifyHs256Jwt(token, process.env['JWT_SECRET']!)
+    const claims = (await verifyRealmToken(token))
     expect(claims?.['sub']).toBe('sub-xyz')
     expect(claims?.['org_id']).toBeUndefined()
   })
 
   it('IAM mode: token carries the resolved userId as sub, still no org_id', async () => {
-    const { verifyHs256Jwt } = await import('@baseworks/auth/jwt')
     const cookie = makeSessionCookie({
       is_authenticated: true,
       subject: 'sub-xyz', email: 'a@b.com', name: 'A', issuer: 'https://auth.test',
@@ -265,7 +263,7 @@ describe('GET /token — mints a JWT from the session (no database)', () => {
     const res = await app.get('/api/token', { cookie: `${SESSION_COOKIE_NAME}=${cookie}` })
     expect(res.status).toBe(200)
     const { token } = await json<{ token: string }>(res)
-    const claims = verifyHs256Jwt(token, process.env['JWT_SECRET']!)
+    const claims = (await verifyRealmToken(token))
     expect(claims?.['sub']).toBe('iam-user-1')
     expect(claims?.['org_id']).toBeUndefined()
   })

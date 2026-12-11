@@ -54,6 +54,7 @@ never draws a page. A route that would do both is two routes.
   (clave #161), then each product's `flect.toml` and OIDC redirect URI.
 - Not verified: a full round trip through a real identity provider on 2.0.
 - 2.9.0: `/service-token` takes `audience` (allow-list `AUTH_SERVICE_AUDIENCES`, 300 s at most, ES256 only, `src/lib/audiences.ts`), for integrations' vault. See README "A token for one receiver".
+- 2.10.0 (workspace ADR 0013 steps 1–2): `/service-token` takes a signed assertion (method B, `private_key_jwt`) checked against `AUTH_SERVICE_KEYS` (`src/lib/service-keys.ts`); the assertion check is one function shared with OAuth `/token` (`src/lib/oauth/assertion.ts`); `jti` single use is in memory per process (`src/lib/replay.ts`). The HS256 fallback is gone: no `AUTH_SIGNING_KEY`, no start; `JWT_SECRET` is read nowhere. `keygen service <id>` prints a service pair. foldbase is configuration only (`AUTH_SERVICE_AUDIENCES=foldbase=…`).
 - Deliberately left alone: the rest of `/service-token`, `/exchange`, and what a
   `type: 'service'` token may skip. The operator will decide those separately
   (workspace ADR 0003 §5).
@@ -72,9 +73,11 @@ never draws a page. A route that would do both is two routes.
    arbitrary subject — `/service-token` is the caller itself (for the realm,
    or for one audience it is listed for), `/exchange` is the same subject
    narrowed.
-3. **Only this service signs.** ES256 with `AUTH_SIGNING_KEY`; everyone else
-   verifies against `/.well-known/jwks.json`. `JWT_SECRET` is legacy HS256,
-   accepted while set, and on its way out.
+3. **Only this service signs.** ES256 with `AUTH_SIGNING_KEY`, required; everyone
+   else verifies against `/.well-known/jwks.json`. There is no HS256 path and
+   `JWT_SECRET` is read nowhere (2.10). Do not add a second way to sign, or to
+   prove a service's identity that bypasses `authenticateService` in
+   `src/routes/tokens.ts`.
 4. **Nothing the browser sends is believed unchecked.** The session cookie is
    HMAC-tagged and carries its own expiry; `returnTo` is a same-origin path or
    an origin the realm publishes (`APP_PUBLIC_URL`, `AUTH_RETURN_ORIGINS`);
@@ -126,8 +129,10 @@ src/lib/iam.ts        POST /sync client
 - **`returnTo`** is the parameter name (`redirectTo` is still read). The
   console and doubletap send it.
 - **The session key.** It is derived from `AUTH_SESSION_SECRET`, else
-  `JWT_SECRET`, else `AUTH_SIGNING_KEY`. Changing the one in use signs every
-  browser out.
+  `AUTH_SIGNING_KEY`. Changing the one in use signs every browser out.
+- **`AUTH_SERVICE_KEYS` and the assertion rules** (`aud` = issuer or the published
+  `/service-token` URL, `exp` ≤ 60 s + 10 s skew, `jti` once). Services sign with
+  `@baseworks/auth` 3.0 `serviceTokens()`; a rule tightened here locks them out.
 
 ## Build / test
 

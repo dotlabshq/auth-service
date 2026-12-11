@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { verifier } from '@baseworks/auth/identity'
-import { JWT_SECRET } from './setup.js'
+import { verifyRealmToken } from './setup.js'
 import { iamSync } from '../lib/iam.js'
 import { resetRealm } from '../lib/realm.js'
 
@@ -30,7 +29,7 @@ describe('iamSync', () => {
     expect(seen[0]!.url).toBe('http://iam.test/sync')
 
     const token = seen[0]!.authorization!.replace(/^Bearer /, '')
-    const claims = await verifier({ legacyHs256Secret: JWT_SECRET })(token)
+    const claims = await verifyRealmToken(token)
     expect(claims).toMatchObject({ sub: 'auth-service', type: 'service' })
     // Short-lived: it is used once, right now.
     expect((claims!.exp as number) - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(60)
@@ -41,7 +40,7 @@ describe('iamSync', () => {
     process.env['AUTH_SERVICE_NAME'] = 'zone9-auth'
     const seen = stubIam()
     await iamSync({ subject: 's', issuer: 'https://idp.test', email: 'a@b.test' })
-    const claims = await verifier({ legacyHs256Secret: JWT_SECRET })(seen[0]!.authorization!.slice(7))
+    const claims = await verifyRealmToken(seen[0]!.authorization!.slice(7))
     expect(claims?.sub).toBe('zone9-auth')
   })
 })

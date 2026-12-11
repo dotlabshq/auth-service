@@ -6,6 +6,7 @@ import type { KvClient } from './db/client.js'
 import { devBanner, devLogin } from './lib/dev.js'
 import { publicUrls } from './lib/urls.js'
 import { createApp } from './app.js'
+import { realm } from './lib/realm.js'
 import { oauthWarnings } from './lib/oauth/config.js'
 
 // Dev mode is decided once, at boot: the password is made up here and must stay
@@ -73,6 +74,10 @@ try {
 }
 
 for (const w of oauthWarnings()) console.warn(`auth-service: ${w}`)
+
+// The signing key is loaded before anything is served: a missing or malformed
+// one stops the process here instead of failing the first sign-in.
+await realm()
 
 const app = createApp({ dev, kv, log: true })
 

@@ -11,11 +11,11 @@ import { FoldBase } from '../../../foldbase/clients/ts/dist/index.js'
 // @ts-expect-error — plain ESM helper, no types
 import { bootServer, signJwt } from '../../../foldbase/conformance/harness.mjs'
 import { createApp as createIam, registerDefinitions as iamDefinitions } from '../../../iam-service/src/app.js'
-import { signHs256Jwt, parseJwtPayload } from '@baseworks/auth/jwt'
+import { parseJwtPayload } from '@baseworks/auth/jwt'
 import { principalOf } from '@baseworks/auth/principal'
 import { createApp } from '../app.js'
 import { resetRealm } from '../lib/realm.js'
-import { InMemoryKv, JWT_SECRET } from './setup.js'
+import { InMemoryKv, TEST_SIGNING_KEY, realmToken } from './setup.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const FB_SECRET = 'auth-exchange-foldbase-secret-32-chars!'
@@ -26,12 +26,14 @@ let stop: () => Promise<void>
 let iam: ReturnType<typeof createIam>
 let user = ''
 
-const session = (sub: string) => signHs256Jwt({ sub, type: 'human' }, JWT_SECRET, 3600)
-const service = (sub: string) => signHs256Jwt({ sub, type: 'service' }, JWT_SECRET, 3600)
-const send = (method: string, path: string, body: unknown, token: string) =>
-  iam.fetch(new Request(`http://iam.test${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }))
+// Tokens as auth mints them: iam verifies them through auth's JWKS (no shared secret since 2.10).
+const session = (sub: string) => realmToken({ sub, type: 'human' }, 3600)
+const service = (sub: string) => realmToken({ sub, type: 'service' }, 3600)
+const send = async (method: string, path: string, body: unknown, token: string | Promise<string>) =>
+  iam.fetch(new Request(`http://iam.test${path}`, { method, headers: { authorization: `Bearer ${await token}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }))
+const authApp = () => createApp({ kv: new InMemoryKv() as never })
 const json = async (res: Response) => (await res.json()) as Record<string, any>
-const exchange = (token: string) => createApp({ kv: new InMemoryKv() as never }).request('/api/exchange-key', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) })
+const exchange = (token: string) => authApp().request('/api/exchange-key', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) })
 const claimsOf = (jwt: string) => parseJwtPayload(jwt) as Record<string, any>
 
 beforeAll(async () => {
@@ -43,9 +45,10 @@ afterAll(async () => { await stop() })
 
 beforeEach(async () => {
   process.env = { ...saved }
-  process.env['JWT_SECRET'] = JWT_SECRET
+  delete process.env['JWT_SECRET']
   process.env['IAM_SERVICE_URL'] = 'http://iam.test'
-  delete process.env['AUTH_SIGNING_KEY']
+  process.env['AUTH_SIGNING_KEY'] = TEST_SIGNING_KEY
+  process.env['AUTH_JWKS_URI'] = 'http://auth.test/api/.well-known/jwks.json'
   delete process.env['IAM_BASE_PATH']
   resetRealm()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -59,7 +62,9 @@ beforeEach(async () => {
   }
   iam = createIam(fb, { org: org as never })
   vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) =>
-    String(url).startsWith('http://iam.test') ? iam.fetch(new Request(url as string, init)) : fetch.call(globalThis, url as never, init))
+    String(url).startsWith('http://iam.test') ? iam.fetch(new Request(url as string, init))
+      : String(url).startsWith('http://auth.test') ? authApp().fetch(new Request(url as string, init))
+        : fetch.call(globalThis, url as never, init))
   const synced = await send('POST', '/_/sync', { subject: `s-${randomUUID()}`, issuer: 'https://idp.test', email: 'ada@example.test' }, service('auth-service'))
   user = (await json(synced)).user.id
 })
@@ -74,7 +79,7 @@ describe('against the real iam', () => {
     expect(body).toMatchObject({ token_type: 'bearer', expires_in: 300 })
     const c = claimsOf(body.token)
     expect(c).toMatchObject({ sub: user, type: 'assistant', kind: 'human', via: 'token', actor: `user:${user}`, credential_id: issued.token.id, access: ['read'] })
-    expect(Object.keys(c).sort()).toEqual(['access', 'actor', 'credential_id', 'exp', 'iat', 'kind', 'sub', 'type', 'via'])
+    expect(Object.keys(c).sort()).toEqual(['access', 'actor', 'aud', 'credential_id', 'exp', 'iat', 'iss', 'jti', 'kind', 'sub', 'type', 'via'])
     expect(principalOf(c)).toMatchObject({ kind: 'human', via: 'token', access: ['read'] })
   })
 

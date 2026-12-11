@@ -6,7 +6,8 @@ import type { KvClient } from './db/client.js'
 import type { DevLogin } from './lib/dev.js'
 import { serviceAudiences } from './lib/audiences.js'
 import { iamEnabled } from './lib/iam.js'
-import { realm } from './lib/realm.js'
+import { NO_SIGNING_KEY, realm } from './lib/realm.js'
+import { serviceKeys } from './lib/service-keys.js'
 import { cliRouter } from './routes/cli.js'
 import { sessionRouter, signinRouter } from './routes/oidc.js'
 import { oauthRouter } from './routes/oauth.js'
@@ -53,7 +54,11 @@ export interface AppOptions {
  */
 export function createApp(opts: AppOptions) {
   const dev = opts.dev ?? null
+  // No HS256 fallback (ADR 0013 D1): without a key nothing can be signed. index.ts
+  // also loads the key before this runs, so a malformed one stops the process too.
+  if (!process.env['AUTH_SIGNING_KEY']) throw new Error(NO_SIGNING_KEY)
   serviceAudiences() // throws on a malformed AUTH_SERVICE_AUDIENCES, so the process does not start with it
+  serviceKeys() // the same for AUTH_SERVICE_KEYS
   const app = new Hono()
   if (opts.log) app.use('*', logger())
 
@@ -99,9 +104,11 @@ export function createApp(opts: AppOptions) {
           // A product can send people to this service's own sign-in page
           // rather than drawing one.
           'login-page',
-          // Consumers branch on this: with no signing key the realm still issues
-          // HS256 and there is nothing at the JWKS endpoint to verify against.
-          ...(r.jwks ? ['jwks'] : []),
+          // Always there since 2.10 (no HS256 realm is left); consumers that
+          // still branch on it see what they expect.
+          'jwks',
+          // `/service-token` takes a signed assertion (method B, ADR 0013).
+          'service-token-private-key-jwt',
           ...(iamEnabled() ? ['iam-sync'] : []),
         ],
       }),
@@ -114,12 +121,6 @@ export function createApp(opts: AppOptions) {
   // refetches on its own when it meets a `kid` it does not know.
   api.get('/.well-known/jwks.json', async (c) => {
     const r = await realm()
-    if (!r.jwks) {
-      // No signing key: the realm is still on the shared HS256 secret. An empty
-      // set is the honest answer — "this issuer publishes no verifiable keys" —
-      // and it keeps verifiers from caching a 404 as if it were a key set.
-      return c.json({ keys: [] }, 200, { 'cache-control': 'no-store' })
-    }
     return c.json(r.jwks, 200, { 'cache-control': 'public, max-age=3600' })
   })
 

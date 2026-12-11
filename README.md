@@ -61,7 +61,7 @@ arbitrary subject. What replaced those uses is narrower:
 
 | Need | Endpoint | Limit |
 |---|---|---|
-| A service acting as itself | `POST /service-token` | Subject is the authenticated client; it cannot be chosen. With `audience`, for one receiver and at most five minutes ([below](#a-token-for-one-receiver-290)) |
+| A service acting as itself | `POST /service-token` | Subject is the authenticated client; it cannot be chosen. It proves who it is with a key pair ([method B](#a-key-pair-instead-of-a-secret-2100)) or a client secret. With `audience`, for one receiver and at most five minutes ([below](#a-token-for-one-receiver-290)) |
 | An assistant or CI job | `POST /exchange` | Same subject as the caller, one org, at most an hour |
 | An API token (`bwt_…`) arriving at a service | `POST /exchange-key` | A realm token of at most five minutes saying what iam says the token is: a person, an agent for a person, or an organization's key |
 | Acting as another user | — | Not offered. Grant the *service* the permission instead |
@@ -143,18 +143,68 @@ that identity the permission it needs.
 
 #### Giving a service its identity
 
-1. Pick the service's name and generate a secret. Add `name:secret` to
+A service proves who it is in one of two ways (workspace ADR 0013 D4); it does
+not choose, its environment does. A key pair is the default for new realms.
+
+1. **Key pair (method B).** `pnpm --filter @dotlabshq/auth-service keygen service <name>`
+   prints the two halves. The private key goes to the service as
+   `SERVICE_PRIVATE_KEY` (a secret); the public key is an entry of
+   `AUTH_SERVICE_KEYS` here (not a secret). Auth never holds anything that can
+   speak for the service. See [below](#a-key-pair-instead-of-a-secret-2100).
+   **Client secret (method A).** Generate a secret, add `name:secret` to
    `AUTH_SERVICE_CLIENTS` here and give the service the same secret (both as
    secrets, never in a tracked file).
-2. The service asks for a token at boot with `serviceToken()` from
-   `@baseworks/auth/service-token`, which keeps it and renews it.
+2. The service asks for a token at boot with `serviceTokens()` /
+   `serviceToken()` from `@baseworks/auth/service-token` (3.0.0), which signs
+   when `SERVICE_PRIVATE_KEY` is set and sends the secret otherwise, keeps a
+   token per audience and renews it.
 3. Whoever receives the token verifies it like any other, against the realm's
    published keys, and reads `sub` as the name of the calling service. That is
    how org-service knows an app is registering *itself*
    (`POST /_/apps/register`, [org-service README](../org-service/README.md#apps-actions-and-who-may-do-what)).
 
-This identity is only worth something in a realm that signs with ES256: under
-the legacy `JWT_SECRET` any holder can write itself a token with any `sub`.
+Every realm signs with ES256 since 2.10: the shared `JWT_SECRET`, with which any
+holder could write itself a token with any `sub`, is no longer read.
+
+#### A key pair instead of a secret (2.10.0)
+
+`/service-token` takes a signed assertion (`private_key_jwt`, RFC 7523) beside
+the client secret:
+
+```bash
+curl -sX POST https://auth.example.com/v1/auth/service-token \
+  -H 'content-type: application/json' \
+  -d '{"client_assertion_type":"urn:ietf:params:oauth:client-assertion-type:jwt-bearer","client_assertion":"'"$ASSERTION"'","audience":"foldbase"}'
+```
+
+| | |
+|---|---|
+| The assertion | a JWT the service signs with its private key: ES256; `iss` = `sub` = the client id; `aud` = auth's issuer (`AUTH_ISSUER`) or the published URL of this endpoint (`https://<host>/v1/auth/service-token`), never the address the request came in on; `exp` at most 60 seconds ahead (10 seconds of clock difference allowed); a `jti`; a `kid` (RFC 7638 thumbprint) optional |
+| Single use | a `jti` is refused again until the assertion has expired. **In memory, per process**: with several auth instances each keeps its own list, so an assertion captured in transit could be used once more at each other instance within its 70 seconds; a restart forgets the list. A replay gets a token for the service that signed, nothing wider |
+| Keys | `AUTH_SERVICE_KEYS`, [below](#configuration); one or two per client (two while one replaces the other) |
+| A client with keys | uses its key. It may not use a secret unless it is also listed in `AUTH_SERVICE_CLIENTS`. Both methods in one request are refused |
+| `client_id` | optional; when sent it must be the assertion's |
+| Refusals | every way it can fail is `401 invalid_client`; the audit line says which (`assertion_signature`, `assertion_audience`, `assertion_expired`, `assertion_lifetime`, `assertion_no_jti`, `assertion_issuer`, `assertion_replayed`, `assertion_invalid`, `unsupported_assertion`, `more_than_one_method`, `client_id_mismatch`, `secret_not_allowed`, `invalid_client`) |
+| After that | nothing changes: `audience` and `AUTH_SERVICE_AUDIENCES`, the lifetimes, the token. The audit line has `method`: `private_key_jwt` or `client_secret` |
+
+`AUTH_SERVICE_KEYS` is `<client id>=<key>[,<key>]`, clients separated by `;` or
+a newline. A key is the service's EC P-256 public key as SPKI PEM, base64-encoded
+as a whole, as `keygen service` prints it and as `AUTH_RETIRED_PUBLIC_KEYS` is
+written: base64 has no `;`, `,` or newline, so the value survives an environment
+variable. A client id is 1 to 64 of `A-Z a-z 0-9 . _ -`. A malformed value stops
+the service at boot.
+
+```
+AUTH_SERVICE_KEYS=billing=LS0tLS1CRUdJTi…;ledger=LS0tLS1CRUdJTi…,LS0tLS1CRUdJTi…
+```
+
+To replace a service's key: generate a pair, list the old and the new public key
+for the client, give the service the new private key, then drop the old public key.
+
+**foldbase** is an audience like any other (ADR 0013 D3): no code here names it.
+A realm lets services ask for a foldbase token with
+`AUTH_SERVICE_AUDIENCES=foldbase=<client id>,…` (with others, `;`-separated),
+and a service uses `foldbaseTokenSource()` from `@baseworks/auth/service-token`.
 
 #### A token for one receiver (2.9.0)
 
@@ -175,10 +225,10 @@ const vault = createVaultClient({ base_url: env.INTEGRATIONS_VAULT_URL, token: v
 
 | | |
 |---|---|
-| Who may ask | a service client (`AUTH_SERVICE_CLIENTS`) listed for that audience in `AUTH_SERVICE_AUDIENCES`. No bearer token, a person's, an agent's or an API token, gets one |
+| Who may ask | a service client (`AUTH_SERVICE_KEYS` or `AUTH_SERVICE_CLIENTS`) listed for that audience in `AUTH_SERVICE_AUDIENCES`. No bearer token, a person's, an agent's or an API token, gets one |
 | The token | `iss`, `aud` (**only** the audience asked for, never the realm's), `sub` (the client id), `type: service`, `iat`, `exp`, `jti`; ES256, verified against the JWKS like any other |
 | Lifetime | `expires_in` (or `expires_in_seconds`) up to **300** seconds; 300 when not asked |
-| Refusals | `401 invalid_client`; `400 unknown_audience` (not in the list, or the realm's own audience); `403 audience_not_allowed` (listed, not for this client); `500` in a realm with no `AUTH_SIGNING_KEY` |
+| Refusals | `401 invalid_client`; `400 unknown_audience` (not in the list, or the realm's own audience); `403 audience_not_allowed` (listed, not for this client) |
 | Audit | the `service_token` line also has `client_id`, `audience` and `expires_at`; never the token |
 
 Without `audience` the endpoint is as before: a realm token, at most an hour.
@@ -192,7 +242,7 @@ token, replayable at its one receiver until it ends.
 separated by `;` or a newline:
 
 ```
-AUTH_SERVICE_AUDIENCES=integrations-vault=mail-imap-worker,mail-smtp-worker
+AUTH_SERVICE_AUDIENCES=integrations-vault=mail-imap-worker,mail-smtp-worker;foldbase=iam,org-service,billing,ledger
 ```
 
 A malformed value stops the service at boot.
@@ -214,14 +264,15 @@ organisations.
 
 | Variable | Meaning |
 |---|---|
-| `AUTH_SIGNING_KEY` | EC P-256 private key, PKCS#8 PEM **or base64 of it** |
+| `AUTH_SIGNING_KEY` | EC P-256 private key, PKCS#8 PEM **or base64 of it**. **Required** since 2.10: the service does not start without it |
 | `AUTH_SIGNING_KID` | Override the derived key id; rarely needed |
 | `AUTH_RETIRED_PUBLIC_KEYS` | SPKI PEMs still published during a rotation |
 | `AUTH_ISSUER` | Expected `iss`; defaults to `APP_PUBLIC_URL` |
 | `AUTH_AUDIENCE` | Realm name; defaults to the issuer's hostname |
-| `AUTH_SERVICE_CLIENTS` | `name:secret,name:secret` for `/service-token` |
+| `AUTH_SERVICE_KEYS` | `name=<base64 SPKI PEM>[,<key>];name=…`: the public keys a service signs its `/service-token` assertion with (method B) — [key pair](#a-key-pair-instead-of-a-secret-2100) |
+| `AUTH_SERVICE_CLIENTS` | `name:secret,name:secret` for `/service-token` (method A) |
 | `AUTH_SERVICE_AUDIENCES` | `audience=client,client;audience=client`: which service client may ask `/service-token` for which audience; unset, none — [one receiver](#a-token-for-one-receiver-290) |
-| `JWT_SECRET` | **Legacy.** HS256, accepted while set — see below |
+| `JWT_SECRET` | **Not read since 2.10.** Remove it — see below |
 | `APP_PUBLIC_URL` | The origin the browser is on; behind a gateway, the gateway's |
 | `AUTH_UI_PATH` · `AUTH_API_PATH` | Where the gateway publishes the pages and the API; default `/auth` and `/v1/auth` — [Mounting](#mounting) |
 | `OIDC_REDIRECT_URI` | The `redirect_uri` handed to the provider; defaults to `APP_PUBLIC_URL` + `AUTH_UI_PATH` + `/oidc/callback` |
@@ -232,7 +283,7 @@ organisations.
 | `AUTH_RETURN_ORIGINS` | Extra origins `returnTo` may point at, comma-separated; `APP_PUBLIC_URL` is always allowed |
 | `AUTH_DEV_MODE` | `1` to sign in with a password instead of the IdP — [dev mode](#dev-mode-a-password-instead-of-an-identity-provider); never in production |
 | `AUTH_DEV_USER` · `AUTH_DEV_PASSWORD` | The dev account; default `admin` and a password made up at boot |
-| `AUTH_SESSION_SECRET` | Key for the session cookie's signature; defaults to one derived from `JWT_SECRET`, else `AUTH_SIGNING_KEY` |
+| `AUTH_SESSION_SECRET` | Key for the session cookie's signature; defaults to one derived from `AUTH_SIGNING_KEY` |
 | `OIDC_IDPS` | `name:idp-id,name:idp-id` — the buttons on the sign-in page, and what `/login/:idp` can go straight to; ids are the provider's and are never published. `sso` is not a name an IdP can have |
 | `OIDC_ORG_ID` | Optional: the provider organization whose login settings apply to `/login/:idp` |
 | `OIDC_*`, `IAM_SERVICE_URL`, `KV_CACHE_URL` | Unchanged |
@@ -243,7 +294,8 @@ Secrets and CI variables all mangle the newlines a PEM needs.
 ### Generating a key
 
 ```
-pnpm --filter @dotlabshq/auth-service keygen
+pnpm --filter @dotlabshq/auth-service keygen                      # the realm's signing key
+pnpm --filter @dotlabshq/auth-service keygen service <client id>  # a service's key pair (method B)
 ```
 
 Prints a fresh pair to stdout and never to a file: a private key written to disk
@@ -261,23 +313,22 @@ gets committed, backed up and copied. The key id is derived from the key itself
 
 `oidc_session` carries an HMAC tag, because `/api/token` and the CLI approval mint a
 token for whoever it names. The key comes from `AUTH_SESSION_SECRET` if set,
-else from `JWT_SECRET`, else from `AUTH_SIGNING_KEY` — so **changing whichever
-of those is in use signs every browser out once**. Rotating the signing key and
-step 5 below both do it. Set `AUTH_SESSION_SECRET` to make the cookie
-independent of both.
+else from `AUTH_SIGNING_KEY` — so **changing whichever of those is in use signs
+every browser out once**. Rotating the signing key does it, and so does the
+upgrade to 2.10 in a realm that set `JWT_SECRET` and no `AUTH_SESSION_SECRET`
+(the cookie key came from `JWT_SECRET` before). Set `AUTH_SESSION_SECRET` to make
+the cookie independent of the signing key.
 
-### Migrating off the shared secret
+### The shared secret is gone (2.10)
 
-Order matters, and each step is safe on its own:
+auth signs ES256 only and refuses to start without `AUTH_SIGNING_KEY` (workspace
+ADR 0013 D1, D7). `JWT_SECRET` is not read: not for tokens, not for `/exchange`,
+not for the session cookie. A realm still on HS256 moves before upgrading:
 
-1. Deploy this service **without** `AUTH_SIGNING_KEY`. It keeps issuing HS256
-   and behaves exactly as before.
-2. Upgrade verifiers to `@baseworks/auth` 0.3.0 or later and give them `AUTH_JWKS_URI`.
-   They accept both algorithms while `JWT_SECRET` is set.
-3. Set `AUTH_SIGNING_KEY` here. New tokens are ES256; old ones keep verifying
-   until they expire.
-4. Move anything that was *minting* with the secret onto `/service-token`.
-5. Remove `JWT_SECRET` everywhere. Only then is the issuing power actually gone.
+1. Set `AUTH_SIGNING_KEY` on the auth it runs now (2.9). New tokens are ES256.
+2. Give every verifier `AUTH_JWKS_URI` (`@baseworks/auth` 3.0 reads nothing else).
+3. Move anything that *minted* with the secret onto `/service-token`.
+4. Upgrade to 2.10 and remove `JWT_SECRET` everywhere.
 
 ## Mounting
 
@@ -679,6 +730,9 @@ pnpm dev     # tsx watch, reads .env.local
 pnpm test    # vitest
 pnpm build   # tsup
 ```
+
+`.env.local` needs `AUTH_SIGNING_KEY` (from `pnpm keygen`) even on a laptop: since
+2.10 there is no unsigned or HS256 mode, and the service does not start without it.
 
 ### Dev mode: a password instead of an identity provider
 

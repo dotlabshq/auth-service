@@ -75,8 +75,14 @@ describe('a session is only as long as the expiry signed inside it', () => {
 
 describe('the session key', () => {
   it('treats a variable left empty as unset, not as the key', () => {
-    const withKey = sessionKey({ JWT_SECRET: '', AUTH_SIGNING_KEY: 'pem' } as NodeJS.ProcessEnv)
+    const withKey = sessionKey({ AUTH_SESSION_SECRET: '', AUTH_SIGNING_KEY: 'pem' } as NodeJS.ProcessEnv)
     expect(withKey).toEqual(sessionKey({ AUTH_SIGNING_KEY: 'pem' } as NodeJS.ProcessEnv))
-    expect(sessionKey({ JWT_SECRET: '' } as NodeJS.ProcessEnv)).toBeNull()
+    expect(sessionKey({ AUTH_SESSION_SECRET: '' } as NodeJS.ProcessEnv)).toBeNull()
+  })
+
+  it('no longer reads JWT_SECRET (2.10): the session secret, else the signing key', () => {
+    expect(sessionKey({ JWT_SECRET: 'legacy' } as NodeJS.ProcessEnv)).toBeNull()
+    expect(sessionKey({ JWT_SECRET: 'legacy', AUTH_SIGNING_KEY: 'pem' } as NodeJS.ProcessEnv)).toEqual(sessionKey({ AUTH_SIGNING_KEY: 'pem' } as NodeJS.ProcessEnv))
+    expect(sessionKey({ AUTH_SESSION_SECRET: 's', AUTH_SIGNING_KEY: 'pem' } as NodeJS.ProcessEnv)).toEqual(sessionKey({ AUTH_SESSION_SECRET: 's' } as NodeJS.ProcessEnv))
   })
 })

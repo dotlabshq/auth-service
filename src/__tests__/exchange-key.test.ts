@@ -6,11 +6,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { exportPKCS8, generateKeyPair, type JSONWebKeySet } from 'jose'
 import { verifier } from '@baseworks/auth/identity'
-import { parseJwtPayload, verifyHs256Jwt } from '@baseworks/auth/jwt'
+import { parseJwtPayload } from '@baseworks/auth/jwt'
 import { principalOf } from '@baseworks/auth/principal'
 import { createApp } from '../app.js'
 import { resetRealm } from '../lib/realm.js'
-import { InMemoryKv, JWT_SECRET } from './setup.js'
+import { InMemoryKv, TEST_SIGNING_KEY, verifyRealmToken } from './setup.js'
 
 const ISSUER = 'https://auth.example.test'
 const AUDIENCE = 'example-realm'
@@ -43,10 +43,9 @@ const claimsOf = (token: string) => {
 beforeEach(async () => {
   process.env = { ...saved }
   process.env['IAM_SERVICE_URL'] = 'http://iam.test'
-  process.env['JWT_SECRET'] = JWT_SECRET
   process.env['AUTH_ISSUER'] = ISSUER
   process.env['AUTH_AUDIENCE'] = AUDIENCE
-  delete process.env['AUTH_SIGNING_KEY']
+  process.env['AUTH_SIGNING_KEY'] = TEST_SIGNING_KEY
   delete process.env['IAM_BASE_PATH']
   resetRealm()
   calls = []
@@ -100,12 +99,12 @@ describe('asking iam', () => {
 
   it('as a service of its own, for 60 seconds, named auth-service (or AUTH_SERVICE_NAME)', async () => {
     await exchange(SECRET)
-    const claims = verifyHs256Jwt(calls[0]!.auth.replace('Bearer ', ''), JWT_SECRET)!
+    const claims = (await verifyRealmToken(calls[0]!.auth.replace('Bearer ', '')))!
     expect(claims).toMatchObject({ sub: 'auth-service', type: 'service' })
     expect(claims.exp! - claims.iat!).toBe(60)
     process.env['AUTH_SERVICE_NAME'] = 'zone9-auth'
     await exchange(SECRET)
-    expect(verifyHs256Jwt(calls[1]!.auth.replace('Bearer ', ''), JWT_SECRET)).toMatchObject({ sub: 'zone9-auth' })
+    expect((await verifyRealmToken(calls[1]!.auth.replace('Bearer ', '')))).toMatchObject({ sub: 'zone9-auth' })
   })
 
   it('the caller\'s Authorization header is not the credential and is never forwarded', async () => {
@@ -167,14 +166,11 @@ describe('asking iam', () => {
     }
   })
 
-  it('a realm that can sign nothing answers 500 and mints nothing', async () => {
-    delete process.env['JWT_SECRET']
+  it('a realm that can sign nothing does not start, so nothing is asked of iam and nothing minted', async () => {
+    delete process.env['AUTH_SIGNING_KEY']
     resetRealm()
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    // iam is still asked; the answer is then a deployment mistake, not a token
-    const res = await exchange(SECRET)
-    expect([500, 502]).toContain(res.status)
-    expect(await res.text()).not.toContain('eyJ')
+    expect(() => app()).toThrow(/AUTH_SIGNING_KEY/)
+    expect(calls).toEqual([])
   })
 })
 
@@ -282,7 +278,7 @@ describe('how long it lives', () => {
   })
 })
 
-describe('both kinds of realm', () => {
+describe('the realm signs ES256 only', () => {
   it('an ES256 realm signs with its key, and the published key set verifies it', async () => {
     await es256Env()
     answer = () => verifyAnswer(AGENT)
@@ -294,12 +290,12 @@ describe('both kinds of realm', () => {
     expect(JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString()).alg).toBe('ES256')
   })
 
-  it('a realm still on the shared secret signs HS256 with the old claim shape: no iss or aud', async () => {
+  it('a realm with JWT_SECRET still set signs ES256 all the same: the secret is not read (2.10)', async () => {
+    process.env['JWT_SECRET'] = 'test-secret-32-chars-long-enough!'
+    resetRealm()
     const { token } = (await (await exchange(SECRET)).json()) as { token: string }
-    expect(verifyHs256Jwt(token, JWT_SECRET)).toMatchObject({ sub: 'u1', type: 'assistant', kind: 'human' })
-    const c = parseJwtPayload(token)!
-    expect(c).not.toHaveProperty('iss')
-    expect(c).not.toHaveProperty('aud')
+    expect(JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString()).alg).toBe('ES256')
+    expect(parseJwtPayload(token)).toMatchObject({ sub: 'u1', type: 'assistant', kind: 'human', iss: ISSUER, aud: AUDIENCE })
   })
 
   it('a token from this realm is not accepted by another key', async () => {

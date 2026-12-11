@@ -9,12 +9,11 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { verifyHs256Jwt } from '@baseworks/auth/jwt'
-import { createTestApp, JWT_SECRET, SESSION_COOKIE_NAME } from './setup.js'
+import { createTestApp, SESSION_COOKIE_NAME, SESSION_SECRET, verifyRealmToken } from './setup.js'
 import { decodeSession, encodeSession, serializeSession, sessionKey } from '../lib/cookies.js'
 import { mintIdentityToken } from '../lib/mint.js'
 
-const env = { JWT_SECRET } as NodeJS.ProcessEnv
+const env = { AUTH_SESSION_SECRET: SESSION_SECRET } as NodeJS.ProcessEnv
 const SOON = () => Math.floor(Date.now() / 1000) + 3600
 
 /** A cookie exactly as 2.3 and before wrote it: tagged, camelCase keys. */
@@ -66,7 +65,7 @@ describe('the session cookie', () => {
     expect(await s.json()).toMatchObject({ is_authenticated: true, subject: 'oidc-sub', user_id: 'iam-user-7' })
     const t = await app.get('/api/token', { cookie: `${SESSION_COOKIE_NAME}=${cookie}` })
     expect(t.status).toBe(200)
-    expect(verifyHs256Jwt(((await t.json()) as { token: string }).token, JWT_SECRET)?.['sub']).toBe('iam-user-7')
+    expect((await verifyRealmToken(((await t.json()) as { token: string }).token))?.['sub']).toBe('iam-user-7')
   })
 
   it('an expired old cookie is refused, as it was', async () => {
@@ -82,7 +81,7 @@ describe('the session cookie', () => {
 describe('minting', () => {
   it('takes expires_in_seconds', async () => {
     const token = (await mintIdentityToken({ sub: 'u', type: 'human', expires_in_seconds: 120 }))!
-    const claims = verifyHs256Jwt(token, JWT_SECRET)!
+    const claims = (await verifyRealmToken(token))!
     expect((claims.exp ?? 0) - (claims.iat ?? 0)).toBe(120)
     expect(claims.sub).toBe('u')
   })

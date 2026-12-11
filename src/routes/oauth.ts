@@ -20,7 +20,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Hono, type Context } from 'hono'
-import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose'
+import type { JSONWebKeySet } from 'jose'
 import { verifier } from '@baseworks/auth/identity'
 import { principalOf } from '@baseworks/auth/principal'
 import { kvTake, type KvClient } from '../db/client.js'
@@ -30,6 +30,7 @@ import { AGENTS_SCOPE, EXCHANGED_TOKEN_SECONDS, SCOPES, accessTokenSeconds, endp
 import { AGENT_NAME, agentsOf, checkAgent, iamOauth, membershipsOf, slugOfName, type AgentCheck } from '../lib/oauth/iam.js'
 import { orgServiceUrl } from '../lib/oauth/config.js'
 import { lookupClient, type OAuthClientInfo } from '../lib/oauth/clients.js'
+import { ASSERTION_TYPE, assertedClient, verifyClientAssertion } from '../lib/oauth/assertion.js'
 import { isLoopbackRedirect, redirectAllowed, redirectMatches } from '../lib/oauth/redirect.js'
 import { mintIdentityToken } from '../lib/mint.js'
 import { realm } from '../lib/realm.js'
@@ -48,7 +49,6 @@ const GRANT_EXCHANGE = 'urn:ietf:params:oauth:grant-type:token-exchange'
 const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token'
 /** An MCP session id: visible ASCII, 1 to 64 characters (the `sid` claim). */
 const SESSION_ID = /^[\x21-\x7e]{1,64}$/
-const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
 
 const sha256b64 = (s: string) => createHash('sha256').update(s).digest('base64url')
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y) }
@@ -370,7 +370,9 @@ export function oauthRouter(kv: KvClient) {
     const assertion = str('client_assertion')
     if (assertion && str('client_assertion_type') === ASSERTION_TYPE) {
       // The assertion's `iss` and `sub` are the client id; read to find the key, verified below.
-      try { const p = JSON.parse(Buffer.from(assertion.split('.')[1] ?? '', 'base64url').toString('utf8')) as { sub?: string }; client_id = p.sub ?? client_id } catch { return { ok: false } }
+      const named = assertedClient(assertion)
+      if (!named) return { ok: false }
+      client_id = named
     }
     if (!client_id) return { ok: false }
     const looked = await lookupClient(client_id)
@@ -378,9 +380,8 @@ export function oauthRouter(kv: KvClient) {
     const client = looked.client
     if (client.auth_method === 'private_key_jwt') {
       if (!assertion || !client.jwks) return { ok: false }
-      try {
-        await jwtVerify(assertion, createLocalJWKSet(client.jwks as JSONWebKeySet), { issuer: client.client_id, subject: client.client_id, audience: [endpoints().token_endpoint, issuerUrl()], algorithms: ['ES256'] })
-      } catch { return { ok: false } }
+      const check = await verifyClientAssertion(assertion, client.client_id, client.jwks as JSONWebKeySet, { audience: [endpoints().token_endpoint, issuerUrl()] })
+      if (!check.ok) return { ok: false }
     }
     return { ok: true, client }
   }

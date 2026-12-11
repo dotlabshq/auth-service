@@ -2,8 +2,10 @@ import { beforeEach, afterEach, describe, expect, it } from 'vitest'
 import { exportPKCS8, generateKeyPair, type JSONWebKeySet } from 'jose'
 import { verifier } from '@baseworks/auth/identity'
 import { createApp } from '../app.js'
-import { resetRealm } from '../lib/realm.js'
-import { InMemoryKv, JWT_SECRET, makeSessionCookie, SESSION_COOKIE_NAME } from './setup.js'
+import { realm, resetRealm } from '../lib/realm.js'
+import { InMemoryKv, makeSessionCookie, SESSION_COOKIE_NAME } from './setup.js'
+
+const LEGACY_SECRET = 'test-secret-32-chars-long-enough!'
 
 const ISSUER = 'https://auth.example.test'
 const AUDIENCE = 'example-realm'
@@ -48,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env['AUTH_SIGNING_KEY']
+  delete process.env['JWT_SECRET']
   delete process.env['AUTH_ISSUER']
   delete process.env['AUTH_AUDIENCE']
   resetRealm()
@@ -56,7 +59,7 @@ afterEach(() => {
 describe('with a signing key configured', () => {
   beforeEach(async () => {
     process.env['AUTH_SIGNING_KEY'] = await signingKeyEnv()
-    process.env['JWT_SECRET'] = JWT_SECRET
+    process.env['JWT_SECRET'] = LEGACY_SECRET
     resetRealm()
   })
 
@@ -96,25 +99,27 @@ describe('with a signing key configured', () => {
   })
 })
 
-describe('without a signing key', () => {
+describe('without a signing key (2.10: no HS256 fallback)', () => {
   beforeEach(() => {
     delete process.env['AUTH_SIGNING_KEY']
-    process.env['JWT_SECRET'] = JWT_SECRET
+    process.env['JWT_SECRET'] = LEGACY_SECRET
     resetRealm()
   })
 
-  it('keeps minting HS256, so the service can be deployed before keys exist', async () => {
-    const token = await approvedToken(app())
-    const header = JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString()) as {
-      alg: string
-    }
-    expect(header.alg).toBe('HS256')
+  it('does not start, even with the old shared secret set', async () => {
+    expect(() => app()).toThrow(/AUTH_SIGNING_KEY is not set/)
+    await expect(realm()).rejects.toThrow(/AUTH_SIGNING_KEY is not set/)
   })
 
-  it('serves an empty key set rather than a 404', async () => {
-    const res = await app().request('/api/.well-known/jwks.json')
-    expect(res.status).toBe(200)
-    expect(((await res.json()) as JSONWebKeySet).keys).toEqual([])
+  it('an empty AUTH_SIGNING_KEY (a line left blank in a .env file) is no key', async () => {
+    process.env['AUTH_SIGNING_KEY'] = ''
+    expect(() => app()).toThrow(/AUTH_SIGNING_KEY/)
+    await expect(realm()).rejects.toThrow(/AUTH_SIGNING_KEY/)
+  })
+
+  it('a key that does not load stops the boot (index.ts loads it before serving)', async () => {
+    process.env['AUTH_SIGNING_KEY'] = Buffer.from('not a key').toString('base64')
+    await expect(realm()).rejects.toThrow()
   })
 })
 
@@ -134,15 +139,15 @@ describe('service manifest', () => {
     expect(body.capabilities).toContain('jwks')
   })
 
-  it('drops the jwks capability when the realm cannot sign, so consumers can branch', async () => {
-    delete process.env['AUTH_SIGNING_KEY']
-    process.env['JWT_SECRET'] = JWT_SECRET
+  it('always says jwks and service-token-private-key-jwt: every realm signs ES256 and takes signed assertions', async () => {
+    process.env['AUTH_SIGNING_KEY'] = await signingKeyEnv()
     resetRealm()
 
     const res = await manifest()
     const body = (await res.json()) as { capabilities: string[] }
 
-    expect(body.capabilities).not.toContain('jwks')
+    expect(body.capabilities).toContain('jwks')
+    expect(body.capabilities).toContain('service-token-private-key-jwt')
     expect(body.capabilities).toContain('cli-device-flow')
   })
 })

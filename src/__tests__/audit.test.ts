@@ -4,11 +4,10 @@
  * request facts, `AUTH_AUDIT=off`, and above all: no secret in any line.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { signHs256Jwt, verifyHs256Jwt } from '@baseworks/auth/jwt'
 import { createApp } from '../app.js'
 import { audit } from '../lib/audit.js'
 import { encodeSession } from '../lib/cookies.js'
-import { InMemoryKv, JWT_SECRET, SESSION_COOKIE_NAME, createTestApp } from './setup.js'
+import { InMemoryKv, SESSION_COOKIE_NAME, SESSION_SECRET, createTestApp, hs256, realmToken, verifyRealmToken } from './setup.js'
 
 const saved = { ...process.env }
 let lines: string[]
@@ -21,7 +20,7 @@ const audited = () => written().flatMap((l) => { try { const o = JSON.parse(l); 
 const last = () => audited().at(-1)!
 
 beforeEach(() => {
-  process.env = { ...saved, JWT_SECRET }
+  process.env = { ...saved }
   delete process.env['AUTH_AUDIT']
   delete process.env['IAM_SERVICE_URL']
   lines = []
@@ -31,7 +30,7 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); globalThis.fetch = realFetch; process.env = { ...saved } })
 
 const session = (user_id = 'usr_1', extra: Record<string, unknown> = {}) =>
-  encodeSession({ is_authenticated: true, subject: 'oidc-sub', email: 'ada@example.test', name: 'Ada', issuer: 'https://idp.test', expires_at: Math.floor(Date.now() / 1000) + 3600, user_id, ...extra } as never, { JWT_SECRET } as NodeJS.ProcessEnv)
+  encodeSession({ is_authenticated: true, subject: 'oidc-sub', email: 'ada@example.test', name: 'Ada', issuer: 'https://idp.test', expires_at: Math.floor(Date.now() / 1000) + 3600, user_id, ...extra } as never, { AUTH_SESSION_SECRET: SESSION_SECRET } as NodeJS.ProcessEnv)
 const BASE = { audit: 1, service: 'auth-service' }
 const common = (o: Record<string, any>) => {
   expect(o['ts']).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
@@ -86,7 +85,7 @@ describe('sign_in and sign_out', () => {
   const idp = (over: Record<string, unknown> = {}) => {
     process.env['OIDC_ISSUER'] = 'https://idp.test'
     process.env['OIDC_CLIENT_ID'] = 'client'
-    const idToken = signHs256Jwt({ sub: 'oidc-sub', type: 'human', email: 'ada@example.test', name: 'Ada', iss: 'https://idp.test', ...over } as never, 'idp-secret', 3600)
+    const idToken = hs256({ sub: 'oidc-sub', type: 'human', email: 'ada@example.test', name: 'Ada', iss: 'https://idp.test', ...over } as never, 'idp-secret', 3600)
     globalThis.fetch = (async (url: string | URL | Request) => {
       if (String(url).startsWith('https://idp.test/oauth/v2/token')) {
         return new Response(JSON.stringify({ id_token: idToken, access_token: 'at-secret-value', refresh_token: 'rt-secret-value', expires_in: 3600 }), { status: 200 })
@@ -236,10 +235,10 @@ describe('service_token', () => {
 })
 
 describe('exchange', () => {
-  const human = () => signHs256Jwt({ sub: 'usr_1', type: 'human' } as never, JWT_SECRET, 600)
+  const human = () => realmToken({ sub: 'usr_1', type: 'human' } as never, 600)
   it('a person narrows their own token: ok, as the person, with the organization they restricted it to', async () => {
     const app = await createTestApp()
-    const res = await app.post('/api/exchange', { org_id: 'org-1', scope: 'read' }, { token: human() })
+    const res = await app.post('/api/exchange', { org_id: 'org-1', scope: 'read' }, { token: await human() })
     expect(res.status).toBe(200)
     expect(last()).toMatchObject({ event: 'exchange', outcome: 'ok', kind: 'human', actor: 'user:usr_1', actor_id: 'usr_1', via: 'session', org_id: 'org-1' })
   })
@@ -250,7 +249,7 @@ describe('exchange', () => {
     expect(last()).toMatchObject({ event: 'exchange', outcome: 'refused', reason: 'no_bearer' })
     await app.post('/api/exchange', {}, { token: 'garbage' })
     expect(last()).toMatchObject({ outcome: 'refused', reason: 'invalid_token' })
-    await app.post('/api/exchange', {}, { token: signHs256Jwt({ sub: 'billing', type: 'service' } as never, JWT_SECRET, 60) })
+    await app.post('/api/exchange', {}, { token: (await realmToken({ sub: 'billing', type: 'service' } as never, 60)) })
     expect(last()).toMatchObject({ outcome: 'refused', reason: 'not_human', kind: 'service', actor: 'service:billing' })
   })
 })
@@ -318,7 +317,7 @@ describe('no secret in any line', () => {
     process.env['OIDC_ISSUER'] = 'https://idp.test'
     process.env['OIDC_CLIENT_ID'] = 'client'
     process.env['IAM_SERVICE_URL'] = 'http://iam.test'
-    SECRETS.idToken = signHs256Jwt({ sub: 'oidc-sub', type: 'human', email: 'ada@example.test', iss: 'https://idp.test' } as never, 'idp-secret', 3600)
+    SECRETS.idToken = hs256({ sub: 'oidc-sub', type: 'human', email: 'ada@example.test', iss: 'https://idp.test' } as never, 'idp-secret', 3600)
     globalThis.fetch = (async (url: string | URL | Request) => {
       const u = String(url)
       if (u.startsWith('https://idp.test/oauth/v2/token')) return new Response(JSON.stringify({ id_token: SECRETS.idToken, access_token: SECRETS.accessToken, refresh_token: SECRETS.refreshToken, expires_in: 3600 }), { status: 200 })
@@ -336,7 +335,7 @@ describe('no secret in any line', () => {
     // service tokens and exchanges
     await app.post('/api/service-token', { client_id: 'billing', client_secret: SECRETS.clientSecret })
     await app.post('/api/service-token', { client_id: 'billing', client_secret: `${SECRETS.clientSecret}-wrong` })
-    await app.post('/api/exchange', { org_id: 'o' }, { token: signHs256Jwt({ sub: 'u', type: 'human' } as never, JWT_SECRET, 60) })
+    await app.post('/api/exchange', { org_id: 'o' }, { token: (await realmToken({ sub: 'u', type: 'human' } as never, 60)) })
     await app.post('/api/exchange-key', { token: SECRETS.apiToken })
     await app.post('/api/exchange-key', { token: SECRETS.apiToken })
     // the CLI device flow
@@ -362,6 +361,6 @@ describe('no secret in any line', () => {
     // nor any part of the session cookie, the JWT the realm minted, or a bearer
     expect(out).not.toMatch(/eyJ[A-Za-z0-9_-]{8,}\./)
     expect(out).not.toMatch(/bwt_[A-Za-z0-9_-]{8,}/)
-    expect(verifyHs256Jwt('x', 'y')).toBeNull()
+    expect(await verifyRealmToken('x')).toBeNull()
   })
 })
