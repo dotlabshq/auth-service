@@ -65,8 +65,8 @@ CMD ["node", "dist/index.js"]
 
 # Where a realm's gateway publishes this service (workspace ADR 0014): Traefik's docker
 # provider reads these from the container, so a compose file needs no route file. A
-# router with no entry point is on every entry; `internal` is the entry that is not
-# published. A deployment changes a path by setting the same label on the container.
+# deployment changes a path by setting the same label on the container. The internal
+# routes (`/_`) are published nowhere: services reach each other by name.
 LABEL traefik.enable="true" \
       traefik.http.services.bw-auth.loadbalancer.server.port="3000" \
       traefik.http.routers.bw-auth-pages.rule="PathPrefix(`/auth`)" \
@@ -83,3 +83,9 @@ LABEL traefik.enable="true" \
       traefik.http.routers.bw-auth-as-metadata.service="bw-auth" \
       traefik.http.routers.bw-auth-as-metadata.middlewares="bw-auth-as-metadata-to" \
       traefik.http.middlewares.bw-auth-as-metadata-to.replacepath.path="/api/.well-known/oauth-authorization-server"
+
+# The other services of the realm, by name (workspace ADR 0014; Flect RFC-0023): in a
+# compose file and in a Flect scope the service name is the host name. Set one to
+# another address to change it, or to an empty value when the realm has no such service.
+ENV IAM_SERVICE_URL=http://iam:3000 \
+    ORG_SERVICE_URL=http://org:3000
