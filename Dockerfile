@@ -62,3 +62,24 @@ EXPOSE 3000
 USER svc
 
 CMD ["node", "dist/index.js"]
+
+# Where a realm's gateway publishes this service (workspace ADR 0014): Traefik's docker
+# provider reads these from the container, so a compose file needs no route file. A
+# router with no entry point is on every entry; `internal` is the entry that is not
+# published. A deployment changes a path by setting the same label on the container.
+LABEL traefik.enable="true" \
+      traefik.http.services.bw-auth.loadbalancer.server.port="3000" \
+      traefik.http.routers.bw-auth-pages.rule="PathPrefix(`/auth`)" \
+      traefik.http.routers.bw-auth-pages.service="bw-auth" \
+      traefik.http.routers.bw-auth-pages.middlewares="bw-auth-pages-strip,bw-auth-pages-to" \
+      traefik.http.middlewares.bw-auth-pages-strip.stripprefix.prefixes="/auth" \
+      traefik.http.middlewares.bw-auth-pages-to.addprefix.prefix="/ui" \
+      traefik.http.routers.bw-auth-api.rule="PathPrefix(`/v1/auth`)" \
+      traefik.http.routers.bw-auth-api.service="bw-auth" \
+      traefik.http.routers.bw-auth-api.middlewares="bw-auth-api-strip,bw-auth-api-to" \
+      traefik.http.middlewares.bw-auth-api-strip.stripprefix.prefixes="/v1/auth" \
+      traefik.http.middlewares.bw-auth-api-to.addprefix.prefix="/api" \
+      traefik.http.routers.bw-auth-as-metadata.rule="Path(`/.well-known/oauth-authorization-server`)" \
+      traefik.http.routers.bw-auth-as-metadata.service="bw-auth" \
+      traefik.http.routers.bw-auth-as-metadata.middlewares="bw-auth-as-metadata-to" \
+      traefik.http.middlewares.bw-auth-as-metadata-to.replacepath.path="/api/.well-known/oauth-authorization-server"
