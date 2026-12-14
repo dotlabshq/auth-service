@@ -28,7 +28,7 @@ import { audit, envelopeOf, personEnvelope, request, type AuditFields } from '..
 import { parseSession } from '../lib/cookies.js'
 import { AGENTS_SCOPE, EXCHANGED_TOKEN_SECONDS, SCOPES, accessTokenSeconds, endpoints, exchangers, issuerUrl, knownResources, offersAgents, scopesSupported } from '../lib/oauth/config.js'
 import { AGENT_NAME, agentsOf, checkAgent, iamOauth, membershipsOf, slugOfName, type AgentCheck } from '../lib/oauth/iam.js'
-import { orgServiceUrl } from '../lib/oauth/config.js'
+import { orgApiUrl } from '../lib/oauth/config.js'
 import { lookupClient, type OAuthClientInfo } from '../lib/oauth/clients.js'
 import { ASSERTION_TYPE, assertedClient, verifyClientAssertion } from '../lib/oauth/assertion.js'
 import { isLoopbackRedirect, redirectAllowed, redirectMatches } from '../lib/oauth/redirect.js'
@@ -199,7 +199,7 @@ export function oauthRouter(kv: KvClient) {
     }
     return respond(c, consentPage({
       view: v, client_name: client.client_name, client_host: clientHost(client), redirect_host: new URL(p.redirect_uri).host, remembered_org: o.remembered_org ?? null,
-      localhost_only: client.redirect_uris.every(isLoopbackRedirect), resource: p.resource, orgs: o.orgs, orgs_unavailable: !orgServiceUrl(), may_write, may_agents: wants_agents,
+      localhost_only: client.redirect_uris.every(isLoopbackRedirect), resource: p.resource, orgs: o.orgs, orgs_unavailable: !orgApiUrl(), may_write, may_agents: wants_agents,
       actor: o.actor, req: o.id, agents: mine, suggested_agent: suggested, ...(notice ? { agent_notice: notice } : {}),
     }), o.status ?? 200)
   }

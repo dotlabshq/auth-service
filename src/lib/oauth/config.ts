@@ -12,6 +12,7 @@
  *                           person's agents (`agent=` on the exchange, the `agents` scope). Default: none, so a
  *                           product whose tools never use it (quillpath) is never asked for it.
  */
+import { serviceBases } from '@baseworks/auth/gateway'
 import type { JSONWebKeySet } from 'jose'
 import { publicUrls } from '../urls.js'
 
@@ -62,15 +63,18 @@ export function scopesSupported(env: NodeJS.ProcessEnv = process.env): string[] 
   return SCOPES.filter((s) => s !== AGENTS_SCOPE || agentsResources(env).length > 0)
 }
 
-/** org-service's address as given (no trailing slash or `/api`); empty when not configured. */
-export function orgServiceUrl(env: NodeJS.ProcessEnv = process.env): string {
-  return (env['ORG_SERVICE_URL'] ?? '').trim().replace(/\/+$/, '').replace(/\/api$/, '')
+/**
+ * org-service's API: `<ORG_SERVICE_URL>/api`, else `<BASEWORKS_GATEWAY>/v1/org`
+ * (`@baseworks/auth/gateway`); empty when the realm has neither.
+ */
+export function orgApiUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return serviceBases('org', env)?.api ?? ''
 }
 
 /** Things that make OAuth work badly, said once at boot. OAuth is in use when an MCP resource is configured. */
 export function oauthWarnings(env: NodeJS.ProcessEnv = process.env): string[] {
   if (!knownResources(env).length) return []
-  return orgServiceUrl(env) ? [] : ['OAuth is enabled (AUTH_MCP_RESOURCES is set) but ORG_SERVICE_URL is not: the consent page cannot offer organizations, and every grant will act without one. Set ORG_SERVICE_URL (on Flect: auth `calls` org).']
+  return orgApiUrl(env) ? [] : ['OAuth is enabled (AUTH_MCP_RESOURCES is set) but neither ORG_SERVICE_URL nor BASEWORKS_GATEWAY is: the consent page cannot offer organizations, and every grant will act without one. Set ORG_SERVICE_URL (on Flect: auth `calls` org).']
 }
 
 export interface StaticClient {

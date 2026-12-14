@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { redirectAllowed, redirectMatches, isLoopbackRedirect } from '../lib/oauth/redirect.js'
 import { FetchRefused, fetchJsonGuarded, isBlockedAddress } from '../lib/oauth/ssrf.js'
-import { oauthWarnings, orgServiceUrl } from '../lib/oauth/config.js'
+import { oauthWarnings, orgApiUrl } from '../lib/oauth/config.js'
 import { lookupClient, setClientDocumentFetcher } from '../lib/oauth/clients.js'
 
 const saved = { ...process.env }
@@ -239,8 +239,10 @@ describe('oauthWarnings (said once at boot)', () => {
     expect(w[0]).toMatch(/calls/)
     expect(oauthWarnings({ AUTH_MCP_RESOURCES: 'https://x.test/v1/mcp', ORG_SERVICE_URL: '  ' })).toHaveLength(1)
   })
-  it('the address is taken without a trailing slash or /api', () => {
-    expect(orgServiceUrl({ ORG_SERVICE_URL: 'http://org:3007/api/' })).toBe('http://org:3007')
-    expect(orgServiceUrl({})).toBe('')
+  it("org's API is under its own address, or on the gateway", () => {
+    expect(orgApiUrl({ ORG_SERVICE_URL: 'http://org:3007/api/' })).toBe('http://org:3007/api')
+    expect(orgApiUrl({ BASEWORKS_GATEWAY: 'http://gateway' })).toBe('http://gateway/v1/org')
+    expect(orgApiUrl({ BASEWORKS_GATEWAY: 'http://gateway', ORG_SERVICE_URL: '' })).toBe('')
+    expect(orgApiUrl({})).toBe('')
   })
 })

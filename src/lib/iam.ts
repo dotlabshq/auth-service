@@ -11,15 +11,22 @@
  * "who is this user" and mints a `{ sub, type }` token.
  *
  * `iam-service` mounts `/sync` at the app root; a service binding resolves to
- * that root. When auth reaches IAM through a gateway (routes under `/v1/iam`),
- * set `IAM_BASE_PATH=/v1/iam`.
+ * that root (`IAM_BASE_PATH` adds a path to it, for an older gateway).
+ *
+ * With no `IAM_SERVICE_URL`, iam is reached through the realm's gateway
+ * (`BASEWORKS_GATEWAY`, `@baseworks/auth/gateway`): its internal routes at
+ * `<gateway>/_/iam`. `IAM_SERVICE_URL` set but empty: no iam, login-only.
  */
 
+import { serviceBases } from '@baseworks/auth/gateway'
 import { mintIdentityToken } from './mint.js'
 
+/** Where `/sync` is: the root of iam's own address (as always), or its internal routes on the gateway. */
 function iamBase(): string | null {
+  const iam = serviceBases('iam')
+  if (!iam) return null
+  if (iam.via === 'gateway') return iam.internal
   const url = (process.env['IAM_SERVICE_URL'] ?? '').replace(/\/+$/, '')
-  if (!url) return null
   const path = (process.env['IAM_BASE_PATH'] ?? '').replace(/\/+$/, '')
   return `${url}${path}`
 }
@@ -101,11 +108,11 @@ const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0
  * an outage.
  */
 export async function iamVerify(apiToken: string): Promise<Verification> {
-  const url = (process.env['IAM_SERVICE_URL'] ?? '').replace(/\/+$/, '')
-  if (!url) return { status: 'unconfigured' }
+  const iam = serviceBases('iam')
+  if (!iam) return { status: 'unconfigured' }
   const service = await mintIdentityToken({ sub: serviceName(), type: 'service', expires_in_seconds: 60 })
   if (!service) return { status: 'unavailable' }
-  const res = await fetch(`${url}/_/tokens/verify`, {
+  const res = await fetch(`${iam.internal}/tokens/verify`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${service}` },
     body: JSON.stringify({ token: apiToken }),
