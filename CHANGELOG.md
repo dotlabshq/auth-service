@@ -2,6 +2,14 @@
 
 Releases before 2.9.0 are described in the README and the git history.
 
+## 2.11.1
+
+- The image upgrades busybox (CVE-2026-124747 in the base image's 1.38.0-r9).
+- The node:22-alpine base image moves to digest `83d923b`.
+- `@hono/zod-validator` ^0.9.1 (from ^0.4.3).
+- `ioredis` 5.11.1 (from 5.10.1).
+- No change to the service.
+
 ## 2.11.0
 
 Workspace ADR 0014 and Flect RFC-0023: inside a realm a service is reached by its name. A minor: a
